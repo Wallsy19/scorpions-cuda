@@ -1,0 +1,51 @@
+You are reviewing a Zig codebase for a UEFI application. Working directory is E:\dev\cuda-zig. Read-only review: do not edit, run, build, commit or push anything — report only.
+
+Scope — in this order:
+
+1. Correctness pass on every .zig file in src/:
+   - safety.zig, tx.zig, tx_detach.zig, tx_fwsec.zig, tx_portal.zig, tx_booter.zig
+   - chain.zig, pci.zig, pci_io.zig, sample.zig, reg.zig
+   - assets.zig, files.zig, family.zig, console.zig, main.zig
+   For each file, look for:
+   - build-blocking errors against Zig 0.17.1 (stale builtins such as @intToPtr, wrong std.os.uefi field or method names, wrong function signatures, missing imports)
+   - off-by-ones, slice bounds, pointer provenance, integer truncation
+   - early returns that leak file handles or open protocols
+   - unchecked optionals / unhandled errors in paths that should fail closed
+   - comparisons that look obviously wrong (wrong magic value, swapped operands)
+   - public functions callers import but that do not exist or have changed signature
+
+2. Logic audit of the chainload resolver in chain.zig:
+   - EFI_LOAD_OPTION header offset and length-bounded node walk
+   - isOwnVolume with both device-path prefix and handle fallback
+   - the chain-depth volatile variable (ScorpionsCudaChainDepth): is it set before each StartImage, does the saturating increment hold, is the depth > 0 pass-2 skip correct
+   - StartImage failure fall-through (null return vs terminal status)
+   - HD-identity matching
+   - The 5-second abort window default behaviour when con_in is null
+
+3. Logic audit of the safety gates in safety.zig:
+   - armState: is the presence check actually read-only, and does it return .disarmed on any failure
+   - bdfPin / parseBdf / scanHex: do malformed files return null cleanly, no accepted-bad inputs
+   - matchesBdf: are the four fields compared correctly
+   - chipIdOk: does the top-byte extraction actually hit the right bits, and do the sentinel checks (0, 0xffffffff, 0xbadf5040) cover every refusal case
+   - abortWindow: does a missing console actually return true (abort)
+   - gateForWrite: are the four gates independent, does the write-stage countdown fire only after the first three pass
+
+4. Build-script and harness:
+   - build.zig: correct target, optimize, pie=false, no missing modules after the src/ additions
+   - qemu/run-qemu.sh and qemu/fake-loader.zig for any shell-escaping, path or Zig issue
+
+5. Public-facing surface a visitor would see at https://github.com/Wallsy19/scorpions-cuda:
+   - README.md: does it match the code, does the "How to test it on your own PC safely" section line up with what the code actually prints and does
+   - CREDIT.md, LICENSE, .gitignore, .gitattributes
+   - Any file that looks safety-relevant but is misleading
+
+Output format — a single Markdown report with sections:
+   - Summary (one paragraph)
+   - Findings table: Severity | File:line | What's wrong | How to confirm
+     Severities: CRITICAL (could brick hardware or corrupt data), HIGH (build break, chainload failure, safety-gate bypass), MEDIUM (logic bug in a non-safety path), LOW (nit, style)
+   - Any strengths worth noting (short)
+   - Missing items you would have expected
+
+Reference: Zig 0.17.1 stdlib is at C:\Users\bob\AppData\Local\Microsoft\WinGet\Packages\zig.zig_Microsoft.Winget.Source_8wekyb3d8bbwe\zig-x86_64-windows-0.17.1\lib — consult it to verify builtin names and std.os.uefi APIs. If you can't be sure about a bug, mark the row "suspected" and state what you would need to see to confirm.
+
+Do not run shell commands. Read files only. Return the report as your final message.
