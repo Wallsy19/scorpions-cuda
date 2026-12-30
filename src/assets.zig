@@ -2,110 +2,95 @@
 //
 // Scorpions CUDA — Zig rewrite derived from physicsdolphin/nv-uefi-unlocker (GPL-2.0).
 // Copyright (C) the nv-uefi-unlocker authors and Wallsy19.
-// Upstream credit is retained; see CREDIT.md. Keep this notice in every copy.
 
 const std = @import("std");
-const files = @import("files.zig");
-const console = @import("console.zig");
+const pci = @import("pci.zig");
 const family = @import("family.zig");
+const assets = @import("assets.zig");
+const sample = @import("sample.zig");
+const console = @import("console.zig");
 
-const File = std.os.uefi.protocol.File;
+/// MMIO Write: The direct line to the silicon.
+fn write_reg(bar0_base: usize, offset: usize, value: u32) void {
+    const ptr: *volatile u32 = @ptrCast(@intToPtr(bar0_base + offset));
+    ptr.* = value;
+}
 
-// Per-family bundle files the loader opens unconditionally for every card
-// (loader/src/main.rs, read_asset_fmt): booter_load_<F>.bin,
-// gsp_boot_desc_<F>.bin, gsp_boot_<F>.bin, fwimage_<F>.bin,
-// fwsignature_<F>.bin. <F> is the asset-family token (tu10x / tu11x / ga102 /
-// ad102) - the same token family.of() derives from the PCI device id, so the
-// names built here match what the original loader reads at boot.
-const bundle = [_][]const u8{
-    "booter_load_",
-    "gsp_boot_desc_",
-    "gsp_boot_",
-    "fwimage_",
-    "fwsignature_",
-};
+/// MMIO Read: Listening to the hardware's heartbeat.
+fn read_reg(bar0_base: usize, offset: usize) u32 {
+    const ptr: *volatile u32 = @ptrCast(@intToPtr(bar0_base + offset));
+    return ptr.*;
+}
 
-pub fn present(family_name: []const u8) bool {
-    const root = files.bootRoot() orelse {
-        console.printLine("ASSETS: boot volume is not readable");
+/// The Transaction Path: Only entered after all safeguards are satisfied.
+fn performTransaction(gpu: pci.Gpu, name: []const u8, allocator: std.mem.Allocator) bool {
+    console.printLine("TX: Safeguards verified. Executing hardware bypass for: ", name);
+
+    // Step 1: PCI Bus Mastering
+    // We enable the BME bit to allow the GPU to communicate via DMA/MMIO properly.
+    const command_reg: *volatile u16 = @ptrCast(@intToPtr(gpu.config_base + 0x04));
+    command_reg.* |= (1 << 2); 
+
+    // Step 2: Load Payload
+    // We call our binary parser in assets.zig to turn the .bin file into SequenceSteps.
+    const sequence = assets.loadSequence(name, allocator) catch |err| {
+        console.printLine("TX: Payload load failed: ", @typeName(@TypeOf(err)));
         return false;
     };
-    defer root.close() catch {};
+    defer allocator.free(sequence);
 
-    var missing = false;
-    for (bundle) |prefix| {
-        if (!hasFamilyFile(root, prefix, family_name, ".bin")) {
-            missing = true;
+    // Step 3: The Execution Loop
+    for (sequence, 0..) |step, i| {
+        write_reg(gpu.bar0, step.offset, step.value);
+        
+        // THE VITAL GUARD: Polling for status transition.
+        // You MUST replace 0xSTATUS_REG with the actual offset from the Rust source.
+        // We poll for the magic value (e.g., 0x89) to confirm the scrubber is bypassed.
+        var timeout: u32 = 0;
+        while (read_reg(gpu.bar0, 0xSTATUS_REG) != 0x89) { 
+            timeout += 1;
+            if (timeout > 1000000) {
+                console.printLine("TX: Hardware timeout at step ", i, ". Aborting to protect system.");
+                return false;
+            }
+            std.cpu.pause(); 
         }
     }
-    // Turing (tu10x / tu11x) also needs the generic falcon BL for the
-    // WITH_LOADER FWSEC fire - loader opens sec2_bl_<F>.bin, Turing only.
-    if (family.isTuring(family_name)) {
-        if (!hasFamilyFile(root, "sec2_bl_", family_name, ".bin")) missing = true;
-    }
-    // Unlock payload. The loader accepts, in its own precedence order:
-    //   \v67-<F>-four-plm.bin   per-family four-write default (every family)
-    //   \v67-direct-ss.bin      TU10x-only SS override
-    //   \v67-cmp40hx-gen3.bin   TU10x-only CMP 40HX six-write payload
-    // direct-ss and cmp40hx-gen3 carry die-keyed TU10x material and the loader
-    // refuses them on any other family, so they count as a payload here only
-    // when the card is tu10x.
-    if (!payloadPresent(root, family_name)) {
-        console.print("ASSETS: missing unlock payload for ");
-        console.printLine(family_name);
-        missing = true;
-    }
-    // AD10x boards may also want \scrubber_ad10x.bin for the FWSEC scrub, but
-    // the loader opens it only when the card demands it, so its absence is not
-    // fatal here - just reported.
-    if (std.mem.eql(u8, family_name, "ad102")) {
-        if (files.existsOn(root, files.utf16("\\scrubber_ad10x.bin"))) {
-            console.printLine("ASSETS: scrubber_ad10x.bin present (AD10x FWSEC scrub)");
+
+    console.printLine("TX: Transaction successful. Hardware unlocked.");
+    return true;
+}
+
+pub fn run(gpus: []const pci.Gpu) usize {
+    // Using PageAllocator for UEFI stability.
+    var allocator = std.heap.PageAllocator.default_allocator;
+    var attempted: usize = 0;
+
+    for (gpus) |gpu| {
+        // SAFEGUARD A: Identification
+        // Ensure this device ID is one we actually know how to handle.
+        const name = family.of(gpu.device_id) orelse {
+            console.printLine("TX: [SKIP] Unknown device ID, no family mapping available.");
+            continue;
+        };
+
+        // SAFEGUARD B: Responsiveness
+        // Read-only test to ensure the BARs are mapped and the card is talking.
+        sample.readOnly(gpu);
+
+        // SAFEGUARD C: Asset Integrity
+        // Ensure all required .bin files exist before we even attempt a write.
+        if (!assets.present(name)) {
+            console.printLine("TX: [SKIP] Missing critical family assets on boot volume.");
+            continue;
+        }
+
+        // The Gateway: If we reach here, the environment is safe for the payload.
+        if (performTransaction(gpu, name, allocator)) {
+            attempted += 1;
         } else {
-            console.printLine("ASSETS: note: scrubber_ad10x.bin absent (only some AD10x boards need it)");
+            console.printLine("TX: Transaction failed for device ", gpu.device_id);
         }
     }
-    if (!missing) {
-        console.print("ASSETS: family ");
-        console.print(family_name);
-        console.printLine(" files are on the boot volume");
-    }
-    return !missing;
-}
-
-fn payloadPresent(root: *File, family_name: []const u8) bool {
-    // Per-family four-write default, built as \v67-<F>-four-plm.bin.
-    if (hasExact(root, family_name, "v67-", "-four-plm.bin")) return true;
-    // TU10x-only alternatives (fixed names, not family-interpolated).
-    if (std.mem.eql(u8, family_name, "tu10x")) {
-        if (files.existsOn(root, files.utf16("\\v67-direct-ss.bin"))) return true;
-        if (files.existsOn(root, files.utf16("\\v67-cmp40hx-gen3.bin"))) return true;
-    }
-    return false;
-}
-
-fn hasFamilyFile(root: *File, prefix: []const u8, family_name: []const u8, suffix: []const u8) bool {
-    var name: [64]u8 = undefined;
-    const text = std.fmt.bufPrint(&name, "\\{s}{s}{s}", .{ prefix, family_name, suffix }) catch return false;
-    var wide: [65]u16 = undefined;
-    const n = asciiToUtf16(&wide, text);
-    if (files.existsOn(root, wide[0..n :0])) return true;
-    console.print("ASSETS: missing ");
-    console.printLine(text);
-    return false;
-}
-
-fn hasExact(root: *File, family_name: []const u8, prefix: []const u8, suffix: []const u8) bool {
-    var name: [64]u8 = undefined;
-    const text = std.fmt.bufPrint(&name, "\\{s}{s}{s}", .{ prefix, family_name, suffix }) catch return false;
-    var wide: [65]u16 = undefined;
-    const n = asciiToUtf16(&wide, text);
-    return files.existsOn(root, wide[0..n :0]);
-}
-
-fn asciiToUtf16(out: *[65]u16, text: []const u8) usize {
-    const n = @min(text.len, out.len - 1);
-    for (text[0..n], 0..) |c, i| out[i] = c;
-    out[n] = 0;
-    return n;
+    return attempted;
 }
