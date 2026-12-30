@@ -1,0 +1,159 @@
+tagged log lines: 18473
+
+module counts:
+  n= 4732  pci
+  n= 4695  tx
+  n= 2259  sample
+  n= 1469  chainload
+  n= 1334  tx_fwsec
+  n= 1076  tx_detach
+  n= 1068  tx_booter
+  n=  584  banner
+  n=  393  gop_native
+  n=  185  tx_portal
+  n=  129  gop
+  n=  128  cmp_fuse_host
+  n=   98  platform
+  n=   92  logging
+  n=   69  keywait
+  n=   52  tx_prep
+  n=   31  revive
+  n=   24  rebar_place
+  n=   17  gop_order
+  n=   15  preflight
+
+========================================================================
+TYPICAL MODULE FIRING ORDER (by first-ts within an issue)
+========================================================================
+
+most-frequent "X then Y" pairs:
+  n=  18  gop                    -> sample
+  n=  17  logging                -> banner
+  n=  17  tx                     -> tx_detach
+  n=  17  tx_fwsec               -> tx_portal
+  n=  17  tx_portal              -> tx_booter
+  n=  16  tx_detach              -> tx_fwsec
+  n=  14  banner                 -> pci
+  n=  14  pci                    -> chainload
+  n=  13  sample                 -> tx
+  n=  12  chainload              -> keywait
+  n=  12  tx_booter              -> gop_native
+  n=   8  gop_native             -> gop_order
+  n=   7  tx_booter              -> tx
+  n=   6  keywait                -> gop
+  n=   5  keywait                -> preflight
+  n=   5  tx_prep                -> gop
+  n=   5  tx                     -> tx_booter
+  n=   5  banner                 -> keywait
+  n=   5  keywait                -> pci
+  n=   5  pci                    -> gop
+  n=   5  sample                 -> chainload
+  n=   5  chainload              -> tx
+  n=   4  cmp_fuse_host          -> gop_native
+  n=   4  logging                -> config
+  n=   3  tx_fwsec               -> tx_booter
+  n=   3  tx                     -> cmp_fuse_host
+  n=   3  preflight              -> gop
+  n=   3  tx                     -> chainload
+  n=   3  tx                     -> tx_fwsec
+  n=   3  config                 -> banner
+
+========================================================================
+A FULL TRACE FROM ONE WELL-INSTRUMENTED ISSUE
+========================================================================
+  issue #362 has 20 distinct modules
+  [   27366ms] tx               TX-ASSET-DIAG: \tx-select-bdf.txt absent
+  [   27385ms] tx               TX-ROOT-DIR: System Volume Information size=4096
+  [   27385ms] tx               TX-ROOT-DIR: EFI size=4096
+  [   27385ms] tx               TX-ROOT-DIR: booter_load_tu10x.bin size=59224
+  [   27385ms] tx               TX-ROOT-DIR: fwimage_tu10x.bin size=29363656
+  [   27385ms] tx               TX-ROOT-DIR: fwsignature_tu10x.bin size=4096
+  [   27385ms] tx               TX-ROOT-DIR: gsp-gate.txt size=281
+  [   27385ms] tx               TX-ROOT-DIR: gsp_boot_desc_tu10x.bin size=76
+  [   27385ms] tx               TX-ROOT-DIR: gsp_boot_tu10x.bin size=24576
+  [   27385ms] tx               TX-ROOT-DIR: nvuu-stick.json size=743
+  [   27385ms] tx               TX-ROOT-DIR: sec2_bl_tu10x.bin size=768
+  [   27385ms] tx               TX-ROOT-DIR: tx.ini size=192
+  [   27406ms] tx               TX-ROOT-DIR: v67-tu10x-four-plm.bin size=64000
+  [   27406ms] tx               TX-ROOT-DIR: v67-cmp40hx-gen3.bin size=64000
+  [   27406ms] tx               TX-ROOT-DIR: v67-tu10x-four-plm.bin size=64000
+  [   27406ms] tx               TX-ROOT-DIR: loader.log size=15689
+  [   27504ms] tx               TX-ASSET-DIAG: \booter_load_tu10x.bin loaded 59224/59224 bytes
+  [   27527ms] tx               TX-ASSET-DIAG: \gsp_boot_desc_tu10x.bin loaded 76/76 bytes
+  [   27545ms] tx               TX-ASSET-DIAG: \gsp_boot_tu10x.bin loaded 24576/24576 bytes
+  [   27991ms] preflight        PREFLIGHT: ReBAR is optional tuning - the unlock does not require it (per-GPU cap details above)
+  [   27999ms] sample           PHASE: SAMPLE (M1 read-only cold state)
+  [   28021ms] sample           SAMPLE: GPU 10de:1e07 @ 0000:01:00.0
+  [   28028ms] sample           IDENTITY: PROM not measured (\tx-prom-sha256.txt absent, or the window was unreadable) - default boots pay zero PROM-read cost
+  [   28058ms] sample           SAMPLE PMC_BOOT_0 chip-id = 0x162000a1 [ok]
+  [   28078ms] sample           SAMPLE FB_SIZE_MIB 0x1183a4 = 0xbadf5040 [PRIV_VIOLATION]
+  [   28078ms] sample           SAMPLE VGA_WORKSPACE 0x625f04 = 0x00000001 [ok]
+  [   28078ms] sample           SAMPLE GFW_PLM 0x118128 = 0xffffff8f [ok]
+  [   28078ms] sample           SAMPLE GFW_SCRATCH 0x118234 = 0x000003ff [ok]
+  [   28078ms] sample           SAMPLE GSP_CPUCTL 0x110100 = 0x00000010 [ok]
+  [   28078ms] sample           SAMPLE PGC6_BSI_SCRATCH15 0x1180fc = 0x20200dbf [ok]
+  [   28078ms] sample           SAMPLE MMU_PLM 0x1fa7c8 = 0xbadf5040 [PRIV_VIOLATION]
+  [   28079ms] sample           SAMPLE MMU_LOCK_LO 0x1fa82c = 0x00100000 [ok]
+  [   28098ms] sample           SAMPLE MMU_LOCK_HI 0x1fa830 = 0x02affff0 [ok]
+  [   28098ms] sample           SAMPLE WPR2_LO 0x1fa824 = 0x1ffffe00 [ok]
+  [   28098ms] sample           SAMPLE WPR2_HI 0x1fa828 = 0x00000000 [ok]
+  [   28098ms] sample           SAMPLE SEC2_CPUCTL 0x840100 = 0x00000010 [ok]
+  [   28098ms] sample           SAMPLE FUSE_OPT_FEAT_OVR_DISABLE 0x8203f0 = 0xbadf5040 [PRIV_VIOLATION]
+  [   28098ms] sample           SAMPLE FUSE_VER 0x824140 = 0xbadf5040 [PRIV_VIOLATION]
+  [   28098ms] sample           SAMPLE FUSE_VER_DECODE 0x8241c0 = 0xbadf5040 [PRIV_VIOLATION]
+  [   28098ms] sample           SAMPLE FUSE_EN_SW_OVERRIDE 0x820040 = 0x00000000 [ok]
+  [   28098ms] sample           SAMPLE FUSE_SS_PLM 0x8200fc = 0xffffffff [NO_DECODE]
+  [   28098ms] sample           SAMPLE SECURE_FEAT_OVR_QUADRO_WR 0x82038c = 0xbadf5040 [PRIV_VIOLATION]
+  [   28098ms] sample           SAMPLE FUSE_SS_DP 0x820224 = 0x00000000 [ok]
+  [   28098ms] sample           SAMPLE FUSE_SS_FFMA 0x82059c = 0xbadf5040 [PRIV_VIOLATION]
+  [   28098ms] sample           SAMPLE FUSE_SS_FMLA16 0x8207d4 = 0xbadf5040 [PRIV_VIOLATION]
+  [   28098ms] sample           SAMPLE FUSE_SS_FMLA32 0x8207d8 = 0xbadf5040 [PRIV_VIOLATION]
+  [   28098ms] sample           SAMPLE FUSE_SS_IMLA0 0x8207dc = 0xbadf5040 [PRIV_VIOLATION]
+  [   28098ms] sample           SAMPLE FUSE_SS_IMLA1 0x8207e0 = 0xbadf5040 [PRIV_VIOLATION]
+  [   28117ms] sample           SAMPLE FUSE_SS_IMLA2 0x8207e4 = 0xbadf5040 [PRIV_VIOLATION]
+  [   28117ms] sample           SAMPLE FUSE_SS_IMLA3 0x8207e8 = 0xbadf5040 [PRIV_VIOLATION]
+  [   28117ms] sample           SAMPLE FUSE_SS_IMLA4 0x8207ec = 0xbadf5040 [PRIV_VIOLATION]
+  [   28117ms] sample           SAMPLE FEAT_OVR_ECC 0x82380c = 0xbadf5040 [PRIV_VIOLATION]
+  [   28117ms] sample           SAMPLE FEAT_OVR_ECC_1 0x823810 = 0xbadf5040 [PRIV_VIOLATION]
+  [   28117ms] sample           SAMPLE FEAT_READOUT_0 0x823814 = 0xbadf5040 [PRIV_VIOLATION]
+  [   28117ms] sample           SAMPLE SM_ISSUE_RATE_MODIFIER 0x504204 = 0xbadf1201 [BADF_VARIANT]
+  [   28117ms] sample           SAMPLE AD1xx CYA 0x88724 = 0x00000008 [ok]
+  [   28117ms] sample           SAMPLE AD1xx CFG 0x88dcc = 0x00000002 [ok]
+  [   28117ms] sample           SAMPLE AD1xx XVE_PLM 0x88ff4 = 0xbadf5040 [PRIV_VIOLATION]
+  [   28117ms] sample           SAMPLE AD1xx BAR1_CAP_MIRROR 0x88bbc = 0x00001c00 [ok]
+  [   28117ms] sample           SAMPLE ADA WPR_PLM 0x1fa7c4 = 0xbadf5040 [PRIV_VIOLATION]
+  [   28117ms] sample           SAMPLE ADA WPRCFG_PLM 0x1fa7cc = 0xbadf5040 [PRIV_VIOLATION]
+  [   28117ms] sample           SAMPLE ADA FBPA_PLM 0x9a0148 = 0xffffffcf [ok]
+  [   28117ms] sample           SAMPLE TU10x FEAT_PLM 0x409650 = 0xffffff8f [ok]
+  [   28117ms] sample           SAMPLE TU10x FEAT_SS0 0x409664 = 0x00000000 [ok]
+  [   28152ms] sample           SAMPLE TU10x FEAT_READOUT 0x409668 = 0x00400080 [ok]
+  [   28152ms] sample           SAMPLE XP3G PLM0 0x8e1b0 = 0xffffff8f [ok]
+  [   28152ms] sample           SAMPLE XP3G PLMC 0x8e1bc = 0xbadf5040 [PRIV_VIOLATION]
+  [   28152ms] sample           SAMPLE XP3G OVR0 0x8e110 = 0x00000000 [ok]
+  [   28152ms] sample           SAMPLE XP3G VAL0 0x8e120 = 0x00000000 [ok]
+  [   28152ms] sample           SAMPLE XVE LNKCAP 0x88084 = 0x00453d03 [ok]
+  [   28152ms] sample           SAMPLE XVE LNKCTL 0x88088 = 0x11010140 [ok]
+  [   28152ms] sample           SAMPLE XVE LNKCAP2 0x880a4 = 0x0000000e [ok]
+  [   28152ms] sample           SAMPLE XVE LNKCTL2 0x880a8 = 0x001e0003 [ok]
+  [   28152ms] sample           SAMPLE LNK MISC_1 0x8841c = 0x20340500 [ok]
+  [   28152ms] sample           SAMPLE LNK VSEC_HIER 0x88610 = 0x00001001 [ok]
+  [   28152ms] sample           SAMPLE LNK LTSSM_KICK 0x8872c = 0x00000000 [ok]
+  [   28152ms] sample           SAMPLE LNK LINK_CONFIG_0 0x8c040 = 0x800c5800 [ok]
+  [   28152ms] sample           SAMPLE LNK PL_LINK_RATE 0x8c1c0 = 0x00140036 [ok]
+  [   28152ms] sample           SAMPLE LNK CYA_DISG2 0x8c2c0 = 0x060711b3 [ok]
+  [   28152ms] sample           SAMPLE FEAT sweep 0x823800-0x82382f+0x823b00 (dword stride): 0 ok / 13 badf / 0 all-ones / 0 read-errors
+
+========================================================================
+REGISTER TRAFFIC IN LOGS, BY FAMILY
+========================================================================
+
+--- tu10x ---
+  n=   1  EN_SW                          0x0->0x1
+  n=   1  CTL                            0x00000110->0x00000190
+
+--- tu11x ---
+
+--- ga102 ---
+  n=   2  EN_SW                          0x1->0x1
+
+--- ad102 ---
