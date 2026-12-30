@@ -1,11 +1,14 @@
 # Grok review runner for Scorpions CUDA.
 #
-# Usage from a PowerShell prompt in the repo root:
-#   pwsh -File .\tools\run-grok-review.ps1
-# or
-#   .\tools\run-grok-review.ps1
+# From a PowerShell prompt in the repo root:
 #
-# Produces tools\grok-review.md with Grok's findings.
+#   powershell -ExecutionPolicy Bypass -File .\tools\run-grok-review.ps1
+#
+# The -ExecutionPolicy Bypass is a one-shot — nothing on the system changes.
+# Or use the .cmd wrapper next to this file (double-clickable).
+#
+# Produces tools\grok-review.md with Grok's findings and tools\grok-review.json
+# with the raw stream.
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference    = 'SilentlyContinue'
