@@ -1,0 +1,19 @@
+/zig-out/
+/zig-cache/
+/.zig-cache/
+/dist/
+/target/
+
+# Private signing material never belongs in this tree.
+*.key
+*.pem
+*.pfx
+*.p12
+*.crt
+/own-key/
+
+# QEMU smoke-test artifacts (the harness itself is tracked).
+/qemu/out/
+/qemu/esp/
+/qemu/esp-*/
+/qemu/*.efi

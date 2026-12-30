@@ -1,0 +1,13 @@
+# Normalise text in the repository; pin the endings that matter.
+* text=auto
+
+# Shell scripts must keep LF or they will not run after a clone on Linux.
+*.sh text eol=lf
+
+# PowerShell is happiest with CRLF on Windows.
+*.ps1 text eol=crlf
+
+# Never munge binaries or the certificate.
+*.cer binary
+*.efi binary
+*.bin binary
