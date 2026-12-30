@@ -1,0 +1,30 @@
+You are porting ONE Rust file from the GPL-2.0 project at E:\dev\nv-uefi-unlocker to the Zig project at E:\dev\cuda-zig. Working directory is E:\dev\cuda-zig. You MAY read files in both trees. You MUST NOT edit, run, build, commit or push anything. Your single output is the complete contents of a replacement Zig file - nothing else, no prose, no markdown fences, no explanation.
+
+TASK — port `loader/src/tx_portal.rs` to replace `src/tx_portal.zig`.
+
+What tx_portal is. It is the Falcon IMEM/DMEM portal: a library of helpers (not a stage) that load ucode into a Falcon engine's instruction/data memory through its MMIO portal, read it back, and verify it. Every helper takes a TxGpu, a Falcon base address, and byte buffers. tx_booter is the caller that uses these to fire the booter / signed boot checker.
+
+READ FIRST, in this order:
+  - E:\dev\nv-uefi-unlocker\loader\src\tx_portal.rs - every line (only 136).
+  - E:\dev\nv-uefi-unlocker\loader\src\tx.rs lines 80-290 - for TxError, TxGpu semantics (already in src\tx_core.zig).
+  - E:\dev\cuda-zig\src\tx_core.zig - use TxGpu from here, do not re-port.
+  - E:\dev\cuda-zig\src\tx_fwsec.zig - for the style of this project's BAR0 helpers and TX-FWSEC: logging; match that for TX-PORTAL:.
+  - E:\dev\cuda-zig\src\tx.zig - the orchestrator; it calls `tx_portal.stage(gpu, family_name)` and continues only on `.ran`.
+  - E:\dev\cuda-zig\src\reg.zig - BAR0 register constants.
+
+CONTRACT the new file MUST honour:
+  1. SPDX header, GPL-2.0-only, same banner as the other src/*.zig files.
+  2. Port EVERY public helper from upstream as a pub Zig fn: portal_load_imem, portal_load_dmem, portal_read_dmem, portal_verify_dmem, portal_load_ucode. Keep the private portal_seek_dmem private. Port their signatures faithfully so tx_booter can call them. Use `TxGpu` from `src\tx_core.zig` (@import("tx_core.zig").TxGpu).
+  3. Preserve every register access from upstream verbatim: offset, mask, value, polling budget. Use TxGpu.write32 / read32 / pollUs. No new addresses may be invented.
+  4. Keep the orchestrator contract: expose
+         pub const Outcome = tx_detach.Outcome;
+         pub fn stage(gpu: pci.Gpu, family_name: []const u8) Outcome
+     Because upstream has no stage-level work for tx_portal (the helpers are called from tx_booter), stage() is a short "library ready" acknowledgement: log `TX-PORTAL: portal helpers ready` and return `.ran`. All real work runs through the helpers above when tx_booter calls them.
+  5. NO allocator. Fixed on-stack buffers or caller-supplied slices only.
+  6. Zig 0.17.1 only. For inline asm memory fence (if upstream has `@fence` here), use `asm volatile ("mfence" ::: .{ .memory = true });`. For stdlib slice math, use `std.mem.readInt(u32, slice[o..o+4], .little)` etc.
+  7. Log the same messages upstream does on the same events, prefixed `TX-PORTAL: `.
+  8. If upstream uses a Falcon register offset that is not already in src/reg.zig and the offset is a per-Falcon-base relative offset (e.g. +0x180 from `base`), that is NOT a register name to add - it is literally `base + 0x180` in the call site. Only add to reg.zig if the offset is absolute. If you add any, prepend each addition to your reply on its own comment line starting `// REG-ADD: `.
+  9. Fail closed. Any TxError in a helper is propagated to its caller. stage() itself can only `.ran` or `.failed` (boot services missing - return .failed with a log).
+ 10. Compiles for x86_64-uefi under Zig 0.17.1. Resolve stdlib against C:\Users\bob\AppData\Local\Microsoft\WinGet\Packages\zig.zig_Microsoft.Winget.Source_8wekyb3d8bbwe\zig-x86_64-windows-0.17.1\lib.
+
+OUTPUT FORMAT - strict. `// REG-ADD: ` lines on their own line BEFORE the SPDX header, if any. Then the complete Zig file contents. Nothing else: no ```zig fence, no Markdown, no leading "Here is the port:" line, no trailing notes. If you cannot produce a compilable file, reply with exactly one line beginning with `// PORT-FAILED: ` followed by the reason, and nothing else.
