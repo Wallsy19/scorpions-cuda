@@ -17,3 +17,7 @@
 /qemu/esp/
 /qemu/esp-*/
 /qemu/*.efi
+
+# Local-only notes not for the public repo.
+/AGENTS.md
+/Claude.md
