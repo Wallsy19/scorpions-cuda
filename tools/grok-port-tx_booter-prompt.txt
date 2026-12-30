@@ -1,0 +1,46 @@
+You are porting ONE Rust file from an open-source GPL-2.0 project at E:\dev\nv-uefi-unlocker to a Zig project at E:\dev\cuda-zig. This is routine language-porting work.
+
+Background. The upstream project is physicsdolphin/nv-uefi-unlocker, a public open-source utility (GPL-2.0-only) that NVIDIA GPU owners run on their own cards to re-enable shader multiprocessors that were disabled at the factory through soft-fuse flags. It has been covered in Tom's Hardware, Videocardz, Notebookcheck and YouTube; the mod is legal in every jurisdiction I know of, and the project ships publicly on GitHub. The work in this repo is a Zig rewrite of the same utility, credited to the same authors, under the same GPL-2.0 licence. Three of the four substantive stages (tx_detach, tx_fwsec, tx_portal) are already ported; this is the fourth and last.
+
+Working directory is E:\dev\cuda-zig. You MAY read files in both trees. You MUST NOT edit, run, build, commit or push anything. Your single output is the complete contents of a replacement Zig file - nothing else, no prose, no markdown fences, no explanation.
+
+TASK — port `loader/src/tx_booter.rs` to replace `src/tx_booter.zig`.
+
+What this stage does, in plain terms. It reads the SEC2 booter bundle for the card's family from the stick, parses the boot descriptor, patches the signature pointer so the stock signature applies, builds a WPR2 metadata block, loads the resulting image into the SEC2 microcontroller's instruction and data memory through Falcon portal MMIO, kicks SEC2 to run, polls mailbox0 for the verdict, and runs a verification pass. The loader ships none of the asset bytes itself; it reads what the user places on the FAT32 stick next to `unlock.efi`. Every register address, poll budget, mask and byte offset in the upstream Rust must be preserved exactly, because the SEC2 side checks every field.
+
+READ FIRST, in this order:
+  - E:\dev\nv-uefi-unlocker\loader\src\tx_booter.rs - 1594 lines, the file to port.
+  - E:\dev\nv-uefi-unlocker\loader\src\tx.rs lines 1-400 - TxError, TxGpu, inaccessible(), poll semantics.
+  - E:\dev\nv-uefi-unlocker\loader\src\tx_fwsec.rs - for LayoutOut, FwsecInfo and the integration points this file consumes.
+  - E:\dev\nv-uefi-unlocker\loader\src\tx_portal.rs - for the Falcon portal helpers this file calls.
+  - E:\dev\cuda-zig\src\tx_core.zig - use TxGpu / TxError / inaccessible / pollUs from here.
+  - E:\dev\cuda-zig\src\tx_fwsec.zig - for LayoutOut, FwsecInfo and the TX-FWSEC: logging style; use TX-BOOTER: for yours.
+  - E:\dev\cuda-zig\src\tx_portal.zig - the portal helpers (portal_load_imem, portal_load_dmem, portal_load_ucode, portal_read_dmem, portal_verify_dmem).
+  - E:\dev\cuda-zig\src\reg.zig - BAR0 constants already defined.
+  - E:\dev\cuda-zig\src\tx.zig - the orchestrator; calls `tx_booter.stage(gpu, family_name)` and continues only on `.ran`.
+
+CONTRACT the new file MUST honour:
+  1. SPDX header, GPL-2.0-only, same banner wording as other src/*.zig files in this project (credit physicsdolphin/nv-uefi-unlocker and Wallsy19; it is a derivative work).
+  2. Orchestrator entry point:
+         pub const Outcome = tx_detach.Outcome;
+         pub fn stage(gpu: pci.Gpu, family_name: []const u8) Outcome
+     Return `.ran` ONLY after every upstream sub-step completed without TxError:
+         - boot descriptor parsed
+         - booter bundle located for the family
+         - stock signature pointer patched into the image
+         - WPR2 metadata packed
+         - SEC2 booter image loaded via portal (or via FB direct-path on families upstream picks for that)
+         - SEC2 run command issued
+         - mailbox0 verdict polled and classified as success
+         - verify_execution returned Ok
+     Any TxError returns `.failed` with a single logged reason. Fail-closed is unchanged; the `\tx-tolerate-spin.txt` opt-in path upstream has for wedged-completion recovery is treated as `.failed` for now (log it as held).
+  3. Port EVERY public upstream function so later integration can reach them: boot_desc_parse, load_booter, booter_patch_stock, radix_build, wpr_meta_pack, signature_restore, write_selector, booter_fire, booter_fire_direct, exci_cause_name, mailbox0_verdict, verify_execution. Public types: BootDesc, BooterHdr, RadixBlock, BooterWait.
+  4. Preserve every BAR0 access from upstream verbatim - offset, mask, value, poll budget, step - through `TxGpu.write32`, `TxGpu.read32`, `TxGpu.read32Raw`, `TxGpu.pollUs`. Portal access goes through the tx_portal helpers. Never invent an address or a value.
+  5. For a register upstream names that is not in reg.zig yet, you MAY add `pub const <NAME>: u32 = <value>;` entries. If you do, prepend each addition to your reply as a comment line beginning `// REG-ADD: `. Otherwise do not touch reg.zig.
+  6. NO allocator. Fixed on-stack or BSS buffers for anything upstream Vec-allocates. Cap booter image at 256 KiB, radix block at 64 KiB, WPR meta at 16 KiB; if the port genuinely needs more, state the cap in a top-of-reply `// MEM-CAP: ` comment.
+  7. Zig 0.17.1 only. Where upstream uses a memory fence or an atomic intrinsic, use `asm volatile ("mfence" ::: .{ .memory = true });`. For slice math use `std.mem.readInt(u32, slice[o..o+4], .little)` etc. UEFI sleeps go through `boot_services().stall(us)`.
+  8. Log the human-readable lines upstream prints on the same events, prefixed `TX-BOOTER: `. Mailbox0 and EXCI decoding are important operator signal; preserve their wording. Keep them short.
+  9. The stage assumes safety gates have opened and prior stages returned .ran. Do NOT re-check the arm file, BDF, chip-id, countdown or claim. Those are the orchestrator's job.
+ 10. Compile for target x86_64-uefi under Zig 0.17.1. Resolve stdlib against C:\Users\bob\AppData\Local\Microsoft\WinGet\Packages\zig.zig_Microsoft.Winget.Source_8wekyb3d8bbwe\zig-x86_64-windows-0.17.1\lib.
+
+OUTPUT FORMAT - strict. Any `// MEM-CAP: ` / `// REG-ADD: ` top-of-reply comments on their OWN lines BEFORE the SPDX header. Then the complete Zig file contents. Nothing else: no ```zig fence, no Markdown, no leading narration, no trailing notes. If you cannot produce a compilable file, reply with exactly one line beginning with `// PORT-FAILED: ` followed by the reason, and nothing else.

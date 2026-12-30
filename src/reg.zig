@@ -46,9 +46,15 @@ pub const FUSE_VER: u32 = 0x824140;
 pub const FUSE_VER_DECODE: u32 = 0x8241c0;
 
 // --- FEAT sweep (0x823800-0x82382f + 0x823b00, dword stride) ---------------
+pub const FEAT_PLM: u32 = 0x823804;
+pub const FEAT_OVR_QUADRO: u32 = 0x823808;
 pub const FEAT_OVR_ECC: u32 = 0x82380c;
 pub const FEAT_OVR_ECC_1: u32 = 0x823810;
 pub const FEAT_READOUT_0: u32 = 0x823814;
+pub const FEAT_READOUT_1: u32 = 0x823818;
+pub const FEAT_SS0: u32 = 0x82381c;
+pub const FEAT_SS1: u32 = 0x823820;
+pub const RECONFIG_PLM: u32 = 0x8200d8;
 
 // --- SM --------------------------------------------------------------------
 pub const SM_ISSUE_RATE_MODIFIER: u32 = 0x504204;
