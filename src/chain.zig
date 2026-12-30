@@ -140,9 +140,23 @@ pub fn startOs() uefi.Status {
     // Pass 0: operator pin (\chain-target.txt) - tried on every volume before
     // the built-in order. A stale pin never strands the user: it falls through
     // to the default order with a log line (a boot target is not high-stakes).
+    // When the chain-depth variable is refused, the recursion counter is
+    // dead for this boot. Pass 2 is already skipped for that case, but a copy
+    // of this image at a pinned or named path would otherwise still start.
+    // Fall back to the device-path fingerprint on passes 0 and 1 so an operator
+    // who renamed this image over a candidate path cannot drive an unbounded
+    // nest. On firmware that honours the variable this check is skipped, so
+    // the author's "operator pathology, bounded by depth" reasoning still
+    // governs the normal boot.
+    const defend_own_volume = !depth_guard_ok;
+
     var pinbuf: [260]u16 = undefined;
     if (chainTargetPin(&pinbuf)) |pin| {
         for (volumes) |handle| {
+            if (defend_own_volume and isOwnVolume(handle)) {
+                console.printLine("CHAIN: pin target on own volume - skipped (recursion guard unavailable)");
+                continue;
+            }
             if (tryStart(bs, handle, pin, "pinned loader (chain-target.txt)")) |status| return status;
         }
         console.printLine("CHAIN: chain-target.txt pin not found on any volume - default order");
@@ -156,6 +170,7 @@ pub fn startOs() uefi.Status {
     // Pass 1: built-in candidates in global priority order.
     for (candidates) |candidate| {
         for (volumes) |handle| {
+            if (defend_own_volume and isOwnVolume(handle)) continue;
             if (tryStart(bs, handle, candidate.path, candidate.label)) |status| return status;
         }
     }
@@ -186,9 +201,16 @@ pub fn startOs() uefi.Status {
         }
         if (!volumeHasFile(bs, handle, generic)) continue;
         console.printLine("CHAIN: generic loader present - launching in 5 s, press any key to abort to firmware");
-        if (abortWindow(bs, 5)) {
-            console.printLine("CHAIN: aborted by key press - returning to the firmware boot menu");
-            return .aborted;
+        switch (abortWindow(bs, 5)) {
+            .timeout => {},
+            .key_pressed => {
+                console.printLine("CHAIN: aborted by key press - returning to the firmware boot menu");
+                return .aborted;
+            },
+            .no_console => {
+                console.printLine("CHAIN: no console input available for the abort window - returning to the firmware boot menu");
+                return .aborted;
+            },
         }
         if (tryStart(bs, handle, generic, "generic loader")) |status| return status;
     }
@@ -523,7 +545,9 @@ fn firmwareResolvedTarget(bs: *uefi.tables.BootServices, volumes: []uefi.Handle)
 /// (leading `\`, <= 240 chars). Written into `out` as aligned UCS-2. Anything
 /// else is None with no fuss - the default order then runs.
 fn chainTargetPin(out: *[260]u16) ?[*:0]const u16 {
-    var raw: [256]u8 = undefined;
+    // 2 KiB so a comment preamble can't push the real path past readBoot's
+    // silent truncation and make a valid pin quietly not apply.
+    var raw: [2048]u8 = undefined;
     const data = files.readBoot(files.utf16("\\chain-target.txt"), &raw) orelse return null;
     var it = std.mem.splitAny(u8, data, "\r\n");
     while (it.next()) |line_raw| {
@@ -603,21 +627,19 @@ fn tryStart(bs: *uefi.tables.BootServices, handle: uefi.Handle, path: [*:0]const
 }
 
 /// Poll the console for up to `secs` seconds; true if a key was pressed.
-fn abortWindow(bs: *uefi.tables.BootServices, secs: usize) bool {
-    // Returns true iff the user ABORTED - either by pressing a key, or
-    // (default-safe) because no console input exists to confirm that they
-    // got the chance. A missing con_in used to green-light the generic start
-    // silently; that matched neither the README's "any-key abort" promise
-    // nor safety.abortWindow's behaviour and could start the generic loader
-    // without any user ability to intervene.
-    const con = uefi.system_table.con_in orelse return true;
+const AbortReason = enum { timeout, key_pressed, no_console };
+
+/// Returns timeout (proceed), key_pressed (user aborted) or no_console
+/// (no way for the user to abort, so refuse). The last used to collapse into
+/// "timeout" and silently green-light the generic loader; it now holds and
+/// the caller can log the real reason instead of a false "key press".
+fn abortWindow(bs: *uefi.tables.BootServices, secs: usize) AbortReason {
+    const con = uefi.system_table.con_in orelse return .no_console;
     con.reset(false) catch {};
     var ticks: usize = secs * 10;
     while (ticks > 0) : (ticks -= 1) {
-        if (con.readKeyStroke()) |_| {
-            return true;
-        } else |_| {}
+        if (con.readKeyStroke()) |_| return .key_pressed else |_| {}
         bs.stall(100_000) catch {};
     }
-    return false;
+    return .timeout;
 }

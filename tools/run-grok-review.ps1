@@ -3,6 +3,10 @@
 # From a PowerShell prompt in the repo root:
 #
 #   powershell -ExecutionPolicy Bypass -File .\tools\run-grok-review.ps1
+#   powershell -ExecutionPolicy Bypass -File .\tools\run-grok-review.ps1 -Prompt fixes
+#
+# -Prompt picks tools\grok-review-<name>-prompt.txt (default: the full review,
+# tools\grok-review-prompt.txt). Output goes to tools\grok-review[-<name>].md.
 #
 # The -ExecutionPolicy Bypass is a one-shot — nothing on the system changes.
 # Or use the .cmd wrapper next to this file (double-clickable).
@@ -10,13 +14,17 @@
 # Produces tools\grok-review.md with Grok's findings and tools\grok-review.json
 # with the raw stream.
 
+param([string]$Prompt = '')
+
 $ErrorActionPreference = 'Stop'
 $ProgressPreference    = 'SilentlyContinue'
 
 $repo   = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$prompt = Join-Path $repo 'tools\grok-review-prompt.txt'
-$out    = Join-Path $repo 'tools\grok-review.json'
-$md     = Join-Path $repo 'tools\grok-review.md'
+$suffix = if ($Prompt) { "-$Prompt" } else { '' }
+$prompt = Join-Path $repo "tools\grok-review$suffix-prompt.txt"
+$out    = Join-Path $repo "tools\grok-review$suffix.json"
+$md     = Join-Path $repo "tools\grok-review$suffix.md"
+if (-not (Test-Path $prompt)) { throw "No prompt file at $prompt" }
 
 # Prefer the headless cursor-agent.cmd under %APPDATA%\Cursor — that is the
 # non-interactive CLI. The grok-build.cmd under Programs\cursor\...\bin\ just

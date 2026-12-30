@@ -23,5 +23,5 @@
 /Claude.md
 
 # Grok review outputs (the prompt and runner are tracked; each run's output is not).
-/tools/grok-review.json
-/tools/grok-review.md
+/tools/grok-review*.json
+/tools/grok-review*.md

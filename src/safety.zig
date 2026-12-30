@@ -69,12 +69,18 @@ pub const BdfState = union(enum) {
 };
 
 pub fn bdfPinState() BdfState {
+    // Decide "missing" vs "unreadable" FIRST. files.readBoot collapses both
+    // cases to null, which would otherwise map an unreadable file to "no
+    // filter, all cards" - a regression on the same fail-open class as the
+    // malformed-content path.
+    const path = files.utf16("\\tx-select-bdf.txt");
+    if (!files.existsOnBoot(path)) return .absent;
     // 512 bytes so a user who stacks comment lines before the pin cannot
     // silently truncate the real line out of the buffer. files.readBoot
     // reads at most buf.len bytes and never errors on a larger file: a
     // too-small buffer would hide a valid BDF.
     var raw: [512]u8 = undefined;
-    const data = files.readBoot(files.utf16("\\tx-select-bdf.txt"), &raw) orelse return .absent;
+    const data = files.readBoot(path, &raw) orelse return .malformed;
     var it = std.mem.splitAny(u8, data, "\r\n");
     while (it.next()) |line_raw| {
         const line = std.mem.trim(u8, line_raw, " \t");
@@ -180,15 +186,21 @@ pub fn abortWindow(secs: usize) AbortReason {
 }
 
 // ---------------------------------------------------------------------------
-// Composite gate — prints every state line unconditionally, then decides.
+// Composite gates — reportState prints every state line and returns the
+// three-gate decision; countdownOk is the fourth gate, called separately so
+// the orchestrator can run it ONLY once the first three are open AND the
+// family's asset files are actually on the stick. The old single call fired
+// the "write stage begins in 5 s" line and the countdown on an armed stick
+// that had no assets, which was a misleading log and 5 wasted seconds for
+// a run that was never going to touch the card.
 // ---------------------------------------------------------------------------
 
 pub const Gate = enum { proceed, hold };
 
-/// Report every gate's state and then return the overall decision. Calling
-/// code can log the full state even when stages would be stubbed or skipped;
-/// if the orchestrator never reaches stages, the user still sees why.
-pub fn gateForWrite(gpu: pci.Gpu, boot0_sample: u32) Gate {
+/// Three-of-four gate pass. Prints the state of each gate on every call so
+/// the log always shows why a transaction did or did not fire; returns
+/// `.proceed` only if chip-id, BDF, and arm all pass.
+pub fn reportState(gpu: pci.Gpu, boot0_sample: u32) Gate {
     var held = false;
 
     // --- 1. CHIP-ID ---------------------------------------------------------
@@ -203,7 +215,7 @@ pub fn gateForWrite(gpu: pci.Gpu, boot0_sample: u32) Gate {
     switch (bdfPinState()) {
         .absent => console.printLine("SAFETY: BDF pin \\tx-select-bdf.txt absent - no card filter"),
         .malformed => {
-            console.printLine("SAFETY: BDF pin \\tx-select-bdf.txt is unparseable - hold (a typo must not widen the filter)");
+            console.printLine("SAFETY: BDF pin \\tx-select-bdf.txt is unparseable or unreadable - hold");
             held = true;
         },
         .pinned => |pin| {
@@ -225,11 +237,15 @@ pub fn gateForWrite(gpu: pci.Gpu, boot0_sample: u32) Gate {
         },
     }
 
-    if (held) return .hold;
+    return if (held) .hold else .proceed;
+}
 
-    // --- 4. COUNTDOWN -------------------------------------------------------
+/// Fourth gate: the countdown. Call only after reportState returned .proceed
+/// AND the family's asset files are present, so the "write stage begins"
+/// line is only ever printed when stages could really run.
+pub fn countdownOk(secs: usize) Gate {
     console.printLine("SAFETY: all gates open - write stage begins in 5 s, press any key to abort");
-    switch (abortWindow(5)) {
+    switch (abortWindow(secs)) {
         .timeout => return .proceed,
         .key_pressed => {
             console.printLine("SAFETY: operator pressed a key - aborting, no GPU writes");
@@ -242,22 +258,40 @@ pub fn gateForWrite(gpu: pci.Gpu, boot0_sample: u32) Gate {
     }
 }
 
+/// Legacy wrapper kept for tests and any external caller; equivalent to the
+/// orchestrator's two-step call. New code should prefer reportState +
+/// (assets.present) + countdownOk.
+pub fn gateForWrite(gpu: pci.Gpu, boot0_sample: u32) Gate {
+    if (reportState(gpu, boot0_sample) == .hold) return .hold;
+    return countdownOk(5);
+}
+
 test "chipIdOk accepts known architectures and rejects sentinels" {
-    try std.testing.expect(chipIdOk(0x162000a1)); // TU106 2060, from TX-LOG-TRACE
+    // Every whitelisted architecture token, so a future drop from the
+    // compare list fails the test instead of silently rejecting cards.
+    try std.testing.expect(chipIdOk(0x162000a1)); // TU10x 2060, from TX-LOG-TRACE
     try std.testing.expect(chipIdOk(0x164000a1));
+    try std.testing.expect(chipIdOk(0x166000a1));
     try std.testing.expect(chipIdOk(0x172000a1));
+    try std.testing.expect(chipIdOk(0x174000a1));
+    try std.testing.expect(chipIdOk(0x192000a1));
     try std.testing.expect(chipIdOk(0x194000a1));
     try std.testing.expect(!chipIdOk(0));
     try std.testing.expect(!chipIdOk(0xffffffff));
     try std.testing.expect(!chipIdOk(reg.PRIV_VIOLATION));
     try std.testing.expect(!chipIdOk(0x062000a1)); // low byte of arch alone must not match
     try std.testing.expect(!chipIdOk(0x140000a1)); // Volta, not in scope
+    try std.testing.expect(!chipIdOk(0x1a2000a1)); // between Ampere and Ada - must not slip through
 }
 
 test "parseBdf is strict" {
     const p = parseBdf("0000:01:00.0").?;
     try std.testing.expectEqual(@as(usize, 1), p.bus);
     try std.testing.expectEqual(@as(usize, 0), p.fun);
+    const u = parseBdf("0000:AF:1F.7").?; // uppercase hex, boundary values
+    try std.testing.expectEqual(@as(usize, 0xaf), u.bus);
+    try std.testing.expectEqual(@as(usize, 0x1f), u.dev);
+    try std.testing.expectEqual(@as(usize, 7), u.fun);
     try std.testing.expect(parseBdf("0000:01:00") == null); // missing function
     try std.testing.expect(parseBdf("0000:01:00.0xyz") == null); // trailing junk
     try std.testing.expect(parseBdf("0000:01:00.0.1") == null);
@@ -265,4 +299,6 @@ test "parseBdf is strict" {
     try std.testing.expect(parseBdf("0000:01:20.0") == null); // dev > 0x1f
     try std.testing.expect(parseBdf("0000:01:00.8") == null); // fun > 7
     try std.testing.expect(parseBdf("11111111111111111:01:00.0") == null); // would wrap usize
+    // Exactly 16 hex digits must succeed (fills usize exactly on x86_64).
+    try std.testing.expect(parseBdf("ffffffffffffffff:01:00.0") != null);
 }
