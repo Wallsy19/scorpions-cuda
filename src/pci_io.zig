@@ -86,4 +86,19 @@ pub const PciIo = extern struct {
         if (self.mem.read(self, .u32, bar, offset, 1, &value) != .success) return null;
         return value;
     }
+
+    pub fn barWrite32(self: *PciIo, bar: u8, offset: u64, value: u32) bool {
+        var v: u32 = value;
+        return self.mem.write(self, .u32, bar, offset, 1, &v) == .success;
+    }
+
+    pub fn cfgWrite16(self: *PciIo, offset: u32, value: u16) bool {
+        var v: u16 = value;
+        return self.pci.write(self, .u16, offset, 1, &v) == .success;
+    }
+
+    pub fn cfgWrite32(self: *PciIo, offset: u32, value: u32) bool {
+        var v: u32 = value;
+        return self.pci.write(self, .u32, offset, 1, &v) == .success;
+    }
 };
