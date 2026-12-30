@@ -164,7 +164,41 @@ volume is excluded here, because that path is usually this very program.
 ## Fail-safe design
 
 The program never writes to your GPU, never writes to your ESP, and never
-touches NVRAM `BootOrder`. It only ever *reads* boot variables. Beyond that:
+touches NVRAM `BootOrder`. It only ever *reads* boot variables. Beyond that,
+every write stage passes through four independent gates in
+[`src/safety.zig`](src/safety.zig). All four must open; any one holds.
+
+### The four safety gates
+
+**1. Arm file.** `\i_know_what_i_am_doing.txt` must exist on the boot volume.
+The file's *content* is never read — its presence alone is the arm. Absence
+is the default, so plugging in a stick without the file does nothing to your
+card. The marker file name is deliberately long and explicit; you type it in
+on purpose.
+
+**2. BDF pin.** `\tx-select-bdf.txt`, if present, limits the transaction to
+one exact PCI address. The first non-empty, non-`#` line is `SSSS:BB:DD.F`
+— segment, bus, device, function, all hex. Any card at any other address is
+skipped. This is the "don't touch my other NVIDIA card" switch, useful on
+multi-GPU hosts and on laptops with a discrete + integrated setup.
+
+```
+# tx-select-bdf.txt
+0000:01:00.0
+```
+
+**3. Chip-id sanity.** The PMC_BOOT_0 register is read in the M1 sample,
+and its top architecture byte must match a known NVIDIA value (Turing,
+Ampere or Ada). A card that returns `0x00000000`, `0xffffffff` or the
+firmware's refusal sentinel `0xbadf5040` is not in a state to accept a
+write, and the transaction is held.
+
+**4. Countdown.** A 5-second any-key abort window right before the first
+write stage. On firmware with no console input the gate is defensive and
+treats the missing console as a key press — a silent run cannot green-light
+a write.
+
+### Other invariants
 
 - **Fail closed.** Any step that cannot be completed with certainty is
   abandoned rather than half-done — an unmapped card, missing assets, or an
@@ -182,6 +216,31 @@ touches NVRAM `BootOrder`. It only ever *reads* boot variables. Beyond that:
   (`ScorpionsCudaChainDepth`, under a private GUID, never `EFI_GLOBAL_VARIABLE`)
   bounds the nesting. It never reaches NVRAM flash and is gone on reboot, so a
   crashed run cannot block the next boot.
+
+---
+
+## How to test it on your own PC safely
+
+**Nothing on your card will change until all four safety gates open.** Even
+then, the write stages are currently stubs that log their position and
+return `.skipped`, so today the program cannot write to the GPU no matter
+what you do with the arm file.
+
+1. Copy `unlock.efi` to a USB stick as `\EFI\BOOT\BOOTX64.EFI`. Nothing
+   else is needed to start it.
+2. Don't create `\i_know_what_i_am_doing.txt` yet. Boot the stick. You
+   should see the M1 sample read your card, then `SAFETY: arm file
+   \i_know_what_i_am_doing.txt absent - no GPU writes`, then your OS boot.
+3. If you have more than one NVIDIA card, create `\tx-select-bdf.txt`
+   first, with the single-line BDF of the card you intend to target. Boot
+   again and confirm the log says `SAFETY: BDF pin matches this card` on
+   the right one and the other cards print the skip message.
+4. Only then — if and when the write stages actually exist — create
+   `\i_know_what_i_am_doing.txt` (any content, even empty). The 5-second
+   countdown runs; press any key to abort.
+
+Rollback: delete either `\i_know_what_i_am_doing.txt` or the EFI itself,
+or just unplug the stick. The program never writes to your system disk.
 
 ---
 

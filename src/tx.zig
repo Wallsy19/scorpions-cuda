@@ -25,6 +25,7 @@ const pci = @import("pci.zig");
 const family = @import("family.zig");
 const assets = @import("assets.zig");
 const sample = @import("sample.zig");
+const safety = @import("safety.zig");
 const console = @import("console.zig");
 const tx_detach = @import("tx_detach.zig");
 const tx_fwsec = @import("tx_fwsec.zig");
@@ -42,12 +43,17 @@ pub fn run(gpus: []const pci.Gpu) usize {
         // M1: read-only cold-state sample. This must happen on every card -
         // every log in the corpus opens with it, and later stages are judged
         // against what this read shows.
-        sample.readOnly(gpu);
+        const m1 = sample.readOnly(gpu);
 
         if (!assets.present(name)) {
             console.printLine("TX: card not touched, family files absent, no GPU writes");
             continue;
         }
+
+        // Safety gate: arm file, BDF pin, chip-id sanity, countdown. Any
+        // failure here holds the transaction before the first write - the
+        // orchestrator is fail-closed by construction.
+        if (safety.gateForWrite(gpu, m1.boot0 orelse 0) == .hold) continue;
 
         // M2/M3: the write stages, each gated on the previous one actually
         // running. Any `.skipped` or `.failed` aborts the card's transaction

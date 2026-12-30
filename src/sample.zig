@@ -36,11 +36,18 @@ fn read(gpu: pci.Gpu, label: []const u8, offset: u32) void {
     } else |_| {}
 }
 
-pub fn readOnly(gpu: pci.Gpu) void {
+/// Result of the M1 sample. `boot0` is the PMC_BOOT_0 value the safety gate
+/// uses for its chip-id sanity check; `null` means the read itself failed.
+pub const Result = struct {
+    boot0: ?u32,
+};
+
+pub fn readOnly(gpu: pci.Gpu) Result {
     console.printLine("TX: PHASE: SAMPLE (M1 read-only cold state)");
 
     // Chip-id is the one register read from BAR0:0 in the original sample().
     // The log line that labels it: SAMPLE PMC_BOOT_0 chip-id = 0x162000a1 [ok].
+    const boot0 = gpu.pci.barRead32(0, reg.PMC_BOOT_0);
     read(gpu, "PMC_BOOT_0 chip-id", reg.PMC_BOOT_0);
 
     // Boot / identity cluster (all from log lines in issue #362 trace).
@@ -96,4 +103,6 @@ pub fn readOnly(gpu: pci.Gpu) void {
     read(gpu, "XP3G PLMC          ", reg.XP3G_PLMC);
     read(gpu, "XP3G OVR0          ", reg.XP3G_OVR0);
     read(gpu, "XP3G VAL0          ", reg.XP3G_VAL0);
+
+    return .{ .boot0 = boot0 };
 }
