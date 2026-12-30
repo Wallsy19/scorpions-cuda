@@ -135,7 +135,7 @@ firmware's choice, or a named candidate.
 | B — `chain-target.txt` pin | pin beat the Windows candidate also present |
 | C — loader alone on one volume | refused to relaunch itself, exited to boot menu |
 | D — two volumes (upstream #135 shape) | cross-volume chainload worked |
-| E — our image on both volumes | **FAILS, see §3** |
+| E — our image on both volumes | unbounded before the fix (15 levels in 75 s); with the depth guard in §3, stops after the nested instances decline — terminates |
 
 Also confirmed: `BootOrder` was readable, so `parseOption` ran against live
 `EFI_LOAD_OPTION` data and fell through correctly. Issue #435 supplies a real

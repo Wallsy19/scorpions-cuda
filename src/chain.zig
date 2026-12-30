@@ -92,12 +92,13 @@ fn chainDepth() u8 {
 /// Record that we are about to hand control to another image. Volatile and
 /// boot-service-only: it never reaches NVRAM flash and is gone after a reboot
 /// or power cycle, so a crashed run cannot leave the next boot blocked.
-fn setChainDepth(d: u8) void {
+fn setChainDepth(d: u8) bool {
     const rt = uefi.system_table.runtime_services;
     const data = [_]u8{d};
     rt.setVariable(files.utf16("ScorpionsCudaChainDepth"), &cuda_var, .{
         .bootservice_access = true,
-    }, &data) catch {};
+    }, &data) catch return false;
+    return true;
 }
 
 pub fn startOs() uefi.Status {
@@ -118,6 +119,14 @@ pub fn startOs() uefi.Status {
         console.printLine("CHAIN: a copy of this loader is probably installed on more than one volume");
         console.printLine("CHAIN: the GPU is in a normal cold state - start an OS from the firmware boot menu");
         return .aborted;
+    }
+    // Probe the variable store by writing the depth we just read back to it.
+    // If firmware refuses our private-GUID variable, the counter cannot arm in
+    // a nested copy, so the one pass that usually finds ourselves (pass 2, the
+    // generic path) must not run.
+    const depth_guard_ok = setChainDepth(depth);
+    if (!depth_guard_ok) {
+        console.printLine("CHAIN: firmware refused the chain-depth variable - generic fallback will be skipped");
     }
 
     reconnect(bs);
@@ -159,8 +168,12 @@ pub fn startOs() uefi.Status {
     // copy of us already took the generic path, so the only thing this pass can
     // still find is a further copy of ourselves; a real OS loader would have
     // been caught by the pin, the firmware's choice, or a named candidate.
-    if (depth > 0) {
-        console.printLine("CHAIN: nested instance - generic fallback skipped (self-relaunch guard)");
+    if (depth > 0 or !depth_guard_ok) {
+        if (depth > 0) {
+            console.printLine("CHAIN: nested instance - generic fallback skipped (self-relaunch guard)");
+        } else {
+            console.printLine("CHAIN: generic fallback skipped - recursion guard unavailable on this firmware");
+        }
         console.printLine("CHAIN: no OS loader found on any volume");
         console.printLine("CHAIN: the GPU is in a normal cold state - start an OS from the firmware boot menu");
         return .not_found;
@@ -375,6 +388,9 @@ fn parseOption(data: []const u8, pathbuf: *[260]u16) ?Option {
     // the walk ends on the description's own terminator) but mis-parses when it
     // is zero. Minimum viable option: attrs + length + an empty description.
     if (data.len < 8) return null;
+    // LOAD_OPTION_ACTIVE (Attributes bit 0): the owner switched this entry
+    // off in firmware setup. Never start it, even if BootOrder still lists it.
+    if (data[0] & 0x1 == 0) return null;
     const list_len = @as(usize, data[4]) | (@as(usize, data[5]) << 8);
     var i: usize = 6;
     while (i + 1 < data.len) : (i += 2) {
@@ -446,13 +462,16 @@ fn firmwareResolvedTarget(bs: *uefi.tables.BootServices, volumes: []uefi.Handle)
         break :blk @as(u16, d[0]) | (@as(u16, d[1]) << 8);
     };
 
-    var order_buf: [512]u8 = undefined;
+    var order_buf: [2048]u8 = undefined;
     const order = readVar(files.utf16("BootOrder"), &order_buf) orelse {
         console.printLine("CHAIN: firmware BootOrder unreadable - volume scan");
         return null;
     };
 
-    var opt_buf: [1024]u8 = undefined;
+    // Boot#### can carry large OptionalData (Windows Boot Manager's is often
+    // several hundred bytes); 4 KiB keeps real entries from being skipped as
+    // BufferTooSmall.
+    var opt_buf: [4096]u8 = undefined;
     var pathbuf: [260]u16 = undefined;
     var idx: usize = 0;
     while (idx + 1 < order.len) : (idx += 2) {
@@ -566,7 +585,9 @@ fn tryStart(bs: *uefi.tables.BootServices, handle: uefi.Handle, path: [*:0]const
     // declines to chain on - whichever pass picked it. Saturating, so a wedged
     // counter can never wrap back round to 0 and re-arm the recursion.
     const now = chainDepth();
-    setChainDepth(if (now == 255) 255 else now + 1);
+    if (!setChainDepth(if (now == 255) 255 else now + 1)) {
+        console.printLine("CHAIN: could not record chain depth - a nested copy would not see this hand-off");
+    }
     const started = bs.startImage(image) catch {
         // Could not hand control over at all. Return null, not a status: a
         // status is terminal to every caller and would end the chain here,
@@ -583,7 +604,13 @@ fn tryStart(bs: *uefi.tables.BootServices, handle: uefi.Handle, path: [*:0]const
 
 /// Poll the console for up to `secs` seconds; true if a key was pressed.
 fn abortWindow(bs: *uefi.tables.BootServices, secs: usize) bool {
-    const con = uefi.system_table.con_in orelse return false;
+    // Returns true iff the user ABORTED - either by pressing a key, or
+    // (default-safe) because no console input exists to confirm that they
+    // got the chance. A missing con_in used to green-light the generic start
+    // silently; that matched neither the README's "any-key abort" promise
+    // nor safety.abortWindow's behaviour and could start the generic loader
+    // without any user ability to intervene.
+    const con = uefi.system_table.con_in orelse return true;
     con.reset(false) catch {};
     var ticks: usize = secs * 10;
     while (ticks > 0) : (ticks -= 1) {

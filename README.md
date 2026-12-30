@@ -21,8 +21,9 @@ That project is GPL-2.0-only and so is this one. Keep the credit.
 | OS chainload | **working, tested in QEMU/OVMF** |
 
 **The unlock itself is not written yet.** Today the program finds your card,
-names its family, reads one register, checks whether the firmware files are on
-the stick, and then *refuses to run a partial sequence* and boots your OS. It
+names its family, takes a read-only sample of its registers, reports what every
+safety gate sees, checks whether the firmware files are on the stick, and then
+*refuses to run a partial sequence* and boots your OS. It
 makes **no writes to the GPU at all**. If you run it expecting an unlock, you
 will get a clean boot and nothing else.
 
@@ -91,22 +92,32 @@ and the audio function fall outside these ranges by design.
 
 ### 4. Sample the card, read-only
 
-[`src/sample.zig`](src/sample.zig) reads `PMC_BOOT_0` from BAR0 and prints it.
-This is a read. Nothing is written.
+[`src/sample.zig`](src/sample.zig) reads `PMC_BOOT_0` and a sweep of about 35
+BAR0 registers (framebuffer size, MMU and WPR2 bounds, fuse and PLM state),
+tagging each `[ok]`, `[PRIV_VIOLATION]` or `[NO_DECODE]`. Every one is a read.
+Nothing is written.
 
-### 5. Check the firmware assets
+### 5. Report the safety gates
+
+[`src/safety.zig`](src/safety.zig) prints the state of every gate — chip id,
+BDF pin, arm file — on every boot, even when nothing else is on the stick. See
+[The four safety gates](#the-four-safety-gates).
+
+### 6. Check the firmware assets
 
 [`src/assets.zig`](src/assets.zig) verifies the family's files are present on
 the boot volume before anything else is contemplated. See
 [Asset file contract](#asset-file-contract).
 
-### 6. The transaction — currently refused
+### 7. The transaction — currently stubbed
 
-[`src/tx.zig`](src/tx.zig) is where M1–M3 (SEC2 scrubber → FWSEC/WPR2 → signed
-booter → PLM payload) will go. It currently reports that the write path is
-unfinished and refuses, rather than performing part of a sequence.
+[`src/tx.zig`](src/tx.zig) runs the write stages in the order the upstream logs
+show — `tx_detach` → `tx_fwsec` → `tx_portal` → `tx_booter` — but only if the
+gates opened and the assets are present. Each stage is a stub today that logs
+its position and returns `skipped`, and any result other than `ran` abandons
+the card's sequence before the next stage.
 
-### 7. Chainload the OS
+### 8. Chainload the OS
 
 [`src/chain.zig`](src/chain.zig) hands control to a real OS loader. This is the
 part that is finished and tested.
@@ -117,9 +128,10 @@ part that is finished and tested.
 
 Four passes, in order. The first that starts an image wins.
 
-**Pass 0 — operator pin.** If `\chain-target.txt` exists on any volume, its
-first non-empty, non-`#` line is used as the target path (must begin with `\`,
-≤ 240 characters). A stale or malformed pin never strands you: it logs and falls
+**Pass 0 — operator pin.** If `\chain-target.txt` exists on the volume this
+program was started from, its first non-empty, non-`#` line is the target path
+(must begin with `\`, plain ASCII, ≤ 240 characters). That path is then tried
+on every volume. A stale or malformed pin never strands you: it logs and falls
 through to the normal order.
 
 ```
@@ -129,7 +141,8 @@ through to the normal order.
 
 **Pass 0.5 — the firmware's own choice.** Reads `BootOrder` and each `Boot####`
 variable, parses the `EFI_LOAD_OPTION`, and starts the owner's configured
-target — skipping `BootCurrent` (us) and our own volume. On a dual-ESP machine
+target — skipping `BootCurrent` (us), our own volume, and any entry switched
+off in firmware setup (`LOAD_OPTION_ACTIVE` clear). On a dual-ESP machine
 this beats enumeration order, which would otherwise pick a leftover drive's
 stale loader.
 
@@ -156,47 +169,58 @@ Windows is tried on *every* volume before the first Linux loader, so
 `bootmgfw.efi` on any disk wins over a shim on another.
 
 **Pass 2 — generic fallback.** `\EFI\BOOT\BOOTX64.EFI`, last, with a **5-second
-abort window** — press any key to stop and return to the firmware. Our own
-volume is excluded here, because that path is usually this very program.
+abort window** — press any key to stop and return to the firmware. If the
+firmware offers no console input the window counts as aborted, so the generic
+path never starts unseen. Our own volume is excluded here, because that path
+is usually this very program.
 
 ---
 
 ## Fail-safe design
 
 The program never writes to your GPU, never writes to your ESP, and never
-touches NVRAM `BootOrder`. It only ever *reads* boot variables. Beyond that,
+touches NVRAM `BootOrder` or any `Boot####` entry — it only *reads* those. Its
+one variable write is the chain-depth counter described below: volatile,
+boot-service-only, under its own private GUID, gone on reboot. Beyond that,
 every write stage passes through four independent gates in
-[`src/safety.zig`](src/safety.zig). All four must open; any one holds.
+[`src/safety.zig`](src/safety.zig). All four must open; any one holds. Every
+gate prints its state on every boot, so the log alone shows why nothing fired.
 
 ### The four safety gates
 
-**1. Arm file.** `\i_know_what_i_am_doing.txt` must exist on the boot volume.
-The file's *content* is never read — its presence alone is the arm. Absence
-is the default, so plugging in a stick without the file does nothing to your
-card. The marker file name is deliberately long and explicit; you type it in
-on purpose.
+They are checked in this order.
+
+**1. Chip-id sanity.** The `PMC_BOOT_0` register is read in the M1 sample,
+and its architecture field (bits 31:20) must be a known NVIDIA value —
+Turing `0x162`/`0x164`/`0x166`, Ampere `0x172`/`0x174`, Ada `0x192`/`0x194`.
+A card that returns `0x00000000`, `0xffffffff` or the firmware's refusal
+sentinel `0xbadf5040` is not in a state to accept a write, and the
+transaction is held.
 
 **2. BDF pin.** `\tx-select-bdf.txt`, if present, limits the transaction to
 one exact PCI address. The first non-empty, non-`#` line is `SSSS:BB:DD.F`
-— segment, bus, device, function, all hex. Any card at any other address is
-skipped. This is the "don't touch my other NVIDIA card" switch, useful on
-multi-GPU hosts and on laptops with a discrete + integrated setup.
+— segment, bus, device, function, all hex, nothing after it. Any card at any
+other address is skipped. If the file is present but that line does not
+parse (a typo, a missing `.F`, an out-of-range field, or a file with no
+address line at all), **everything is held** — a typo never widens the
+filter to "all cards". This is the "don't touch my other NVIDIA card"
+switch, useful on multi-GPU hosts and on laptops with a discrete +
+integrated setup.
 
 ```
 # tx-select-bdf.txt
 0000:01:00.0
 ```
 
-**3. Chip-id sanity.** The PMC_BOOT_0 register is read in the M1 sample,
-and its top architecture byte must match a known NVIDIA value (Turing,
-Ampere or Ada). A card that returns `0x00000000`, `0xffffffff` or the
-firmware's refusal sentinel `0xbadf5040` is not in a state to accept a
-write, and the transaction is held.
+**3. Arm file.** `\i_know_what_i_am_doing.txt` must exist on the boot volume.
+The file's *content* is never read — its presence alone is the arm. Absence
+is the default, so plugging in a stick without the file does nothing to your
+card. The marker file name is deliberately long and explicit; you type it in
+on purpose.
 
-**4. Countdown.** A 5-second any-key abort window right before the first
-write stage. On firmware with no console input the gate is defensive and
-treats the missing console as a key press — a silent run cannot green-light
-a write.
+**4. Countdown.** A 5-second any-key abort window, only once the first three
+have opened. On firmware with no console input the gate is defensive and
+holds — a silent run cannot green-light a write.
 
 ### Other invariants
 
@@ -215,7 +239,9 @@ a write.
   the firmware dies. A volatile, boot-service-only variable
   (`ScorpionsCudaChainDepth`, under a private GUID, never `EFI_GLOBAL_VARIABLE`)
   bounds the nesting. It never reaches NVRAM flash and is gone on reboot, so a
-  crashed run cannot block the next boot.
+  crashed run cannot block the next boot. If the firmware refuses that
+  variable, the guard cannot work, so the generic fallback (pass 2) is
+  skipped for the whole run.
 
 ---
 
@@ -229,12 +255,16 @@ what you do with the arm file.
 1. Copy `unlock.efi` to a USB stick as `\EFI\BOOT\BOOTX64.EFI`. Nothing
    else is needed to start it.
 2. Don't create `\i_know_what_i_am_doing.txt` yet. Boot the stick. You
-   should see the M1 sample read your card, then `SAFETY: arm file
-   \i_know_what_i_am_doing.txt absent - no GPU writes`, then your OS boot.
+   should see the M1 sample read your card, then three safety lines:
+   `PMC_BOOT_0 looks like a live NVIDIA chip id`, `BDF pin ... absent - no
+   card filter`, and `arm file \i_know_what_i_am_doing.txt absent - no GPU
+   writes`. Then `family files absent`, then your OS boots. If the chip-id
+   line says `does NOT look like`, stop and report it — don't go further.
 3. If you have more than one NVIDIA card, create `\tx-select-bdf.txt`
    first, with the single-line BDF of the card you intend to target. Boot
-   again and confirm the log says `SAFETY: BDF pin matches this card` on
-   the right one and the other cards print the skip message.
+   again (still disarmed) and confirm the log says `SAFETY: BDF pin matches
+   this card` on the right one and `does NOT match` on the others. If it
+   says `unparseable`, fix the line — everything is held until you do.
 4. Only then — if and when the write stages actually exist — create
    `\i_know_what_i_am_doing.txt` (any content, even empty). The 5-second
    countdown runs; press any key to abort.

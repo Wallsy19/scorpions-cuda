@@ -10,16 +10,20 @@
 // safe-by-default posture holds the moment any stage gains a real write. They
 // are deliberately read-only and cost nothing when disabled.
 //
-// Four gates, all independent:
-//   1. ARM FILE   \i_know_what_i_am_doing.txt must exist, or every write
-//                 stage is skipped. No "oops, I left the stick in" unlock.
+// Four gates, all independent. Every call prints every gate's state first,
+// then returns .hold if any one failed. The log alone tells you why a
+// transaction did or did not fire.
+//
+//   1. CHIP-ID    PMC_BOOT_0 must carry a known NVIDIA architecture token
+//                 (Turing / Ampere / Ada) and must not be 0x00000000,
+//                 0xffffffff or the firmware refusal sentinel 0xbadf5040.
 //   2. BDF PIN    \tx-select-bdf.txt, if present, restricts the transaction
-//                 to one PCI address. No "it tried my iGPU" accident.
-//   3. CHIP-ID    PMC_BOOT_0 must be a plausible NVIDIA chip id. A card that
-//                 replies 0xbadf5040 / 0xffffffff / 0x00000000 is in no
-//                 state to receive writes and we refuse to attempt one.
-//   4. COUNTDOWN  A 5-second any-key abort window right before any write
-//                 stage, so the operator always has one last way out.
+//                 to one PCI address. A present-but-malformed file HOLDS -
+//                 a typo must never widen the filter.
+//   3. ARM FILE   \i_know_what_i_am_doing.txt must exist on the boot volume.
+//                 Content is not read: presence alone is the arm.
+//   4. COUNTDOWN  5-second any-key abort window, only after the above pass.
+//                 A missing console is treated as abort, not green-light.
 
 const std = @import("std");
 const uefi = std.os.uefi;
@@ -55,41 +59,62 @@ pub const BdfPin = struct {
     fun: usize,
 };
 
-/// \tx-select-bdf.txt first non-empty, non-`#` line is "SSSS:BB:DD.F"
-/// (segment:bus:dev.func, all hex). A missing or malformed file is null,
-/// which means "no filter, act on every found card" - absence never widens
-/// safety but also never strands a user who did not opt in.
-pub fn bdfPin() ?BdfPin {
-    var raw: [96]u8 = undefined;
-    const data = files.readBoot(files.utf16("\\tx-select-bdf.txt"), &raw) orelse return null;
+/// A present-but-unparseable file is a distinct state from absent: absent
+/// means "no filter, act on every mapped card" but a typo must not widen the
+/// gate. `malformed` holds unconditionally.
+pub const BdfState = union(enum) {
+    absent, // no \tx-select-bdf.txt on the boot volume
+    malformed, // file present but cannot be parsed - HOLD (fail-closed)
+    pinned: BdfPin, // first valid line parsed
+};
+
+pub fn bdfPinState() BdfState {
+    // 512 bytes so a user who stacks comment lines before the pin cannot
+    // silently truncate the real line out of the buffer. files.readBoot
+    // reads at most buf.len bytes and never errors on a larger file: a
+    // too-small buffer would hide a valid BDF.
+    var raw: [512]u8 = undefined;
+    const data = files.readBoot(files.utf16("\\tx-select-bdf.txt"), &raw) orelse return .absent;
     var it = std.mem.splitAny(u8, data, "\r\n");
     while (it.next()) |line_raw| {
         const line = std.mem.trim(u8, line_raw, " \t");
         if (line.len == 0 or line[0] == '#') continue;
-        return parseBdf(line);
+        if (parseBdf(line)) |p| return .{ .pinned = p };
+        // A first non-comment line that does not parse is a typo, not absence.
+        return .malformed;
     }
-    return null;
+    // Entirely blank or all-comment file is treated the same as a typo:
+    // the operator put the file there on purpose and expects a pin.
+    return .malformed;
 }
 
 fn parseBdf(s: []const u8) ?BdfPin {
-    // "SSSS:BB:DD.F"
+    // "SSSS:BB:DD.F" with range checks per the PCI spec (bus 0..255, dev
+    // 0..31, fun 0..7) and NO trailing junk. A line that parses as a BDF but
+    // then has anything after it is rejected outright rather than ignored.
     var i: usize = 0;
     const seg = scanHex(s, &i) orelse return null;
     if (i >= s.len or s[i] != ':') return null;
     i += 1;
     const bus = scanHex(s, &i) orelse return null;
+    if (bus > 0xff) return null;
     if (i >= s.len or s[i] != ':') return null;
     i += 1;
     const dev = scanHex(s, &i) orelse return null;
+    if (dev > 0x1f) return null;
     if (i >= s.len or s[i] != '.') return null;
     i += 1;
     const fun = scanHex(s, &i) orelse return null;
+    if (fun > 0x7) return null;
+    if (i != s.len) return null; // trailing junk after the function field
     return .{ .seg = seg, .bus = bus, .dev = dev, .fun = fun };
 }
 
 fn scanHex(s: []const u8, i: *usize) ?usize {
     var v: usize = 0;
     var any = false;
+    const max_nibbles: usize = @sizeOf(usize) * 2;
+    var nibbles: usize = 0;
     while (i.* < s.len) : (i.* += 1) {
         const c = s[i.*];
         const d: u8 = switch (c) {
@@ -98,8 +123,10 @@ fn scanHex(s: []const u8, i: *usize) ?usize {
             'A'...'F' => c - 'A' + 10,
             else => break,
         };
+        if (nibbles >= max_nibbles) return null; // would wrap usize
         v = (v << 4) | d;
         any = true;
+        nibbles += 1;
     }
     return if (any) v else null;
 }
@@ -112,72 +139,130 @@ pub fn matchesBdf(gpu: pci.Gpu, pin: BdfPin) bool {
 // 3. Chip-id sanity on PMC_BOOT_0
 // ---------------------------------------------------------------------------
 
-/// A PMC_BOOT_0 value is plausible if the top-byte architecture nibble looks
-/// like NVIDIA's 20-series era (0x16 TU10x, 0x19 GA10x, 0x1c AD10x) and the
-/// lower bits are not the firmware "I refused that read" sentinels. The log
-/// evidence for this is in TX-LOG-TRACE.txt: healthy cards report
-/// `SAMPLE PMC_BOOT_0 chip-id = 0x162000a1 [ok]` (tu10x 2060) and similar.
+/// A PMC_BOOT_0 value is plausible if bits [31:20] (12 bits) carry a known
+/// NVIDIA architecture token and the whole value is not one of the firmware's
+/// three "I refused that read" sentinels. Log evidence from TX-LOG-TRACE.txt:
+/// a healthy TU10x 2060 reports `SAMPLE PMC_BOOT_0 chip-id = 0x162000a1 [ok]`
+/// (arch = 0x162). The earlier `& 0xff` mask dropped the top nibble and the
+/// check never matched any real card.
 pub fn chipIdOk(boot0: u32) bool {
     if (boot0 == 0 or boot0 == 0xffffffff or boot0 == reg.PRIV_VIOLATION) return false;
-    const arch: u8 = @intCast((boot0 >> 20) & 0xff);
-    // Known NVIDIA architecture nibbles seen across the log corpus: Turing
-    // 0x162/0x164/0x166, Ampere 0x172/0x174, Ada 0x192/0x194.
+    const arch: u32 = (boot0 >> 20) & 0xfff;
+    // Architecture tokens seen across upstream log corpus:
+    //   Turing (TU10x/TU11x) 0x162 / 0x164 / 0x166
+    //   Ampere (GA10x)       0x172 / 0x174
+    //   Ada    (AD10x)       0x192 / 0x194
     return arch == 0x162 or arch == 0x164 or arch == 0x166 or
-        arch == 0x172 or arch == 0x174 or arch == 0x192 or arch == 0x194;
+        arch == 0x172 or arch == 0x174 or
+        arch == 0x192 or arch == 0x194;
 }
 
 // ---------------------------------------------------------------------------
 // 4. Countdown + any-key abort
 // ---------------------------------------------------------------------------
 
-/// Hold for `secs` seconds. Returns true if the operator pressed a key
-/// (abort), false if the window elapsed (proceed). On firmware with no
-/// console input the function is defensive: it returns true, so a missing
-/// console never silently green-lights a write.
-pub fn abortWindow(secs: usize) bool {
-    const bs = uefi.system_table.boot_services orelse return true;
-    const con = uefi.system_table.con_in orelse return true;
+pub const AbortReason = enum { timeout, key_pressed, no_console };
+
+/// Hold for `secs` seconds, or exit early on any key press. On firmware with
+/// no console input the function is defensive: it reports `.no_console`, not
+/// `.timeout`, so a missing console never silently green-lights a write and
+/// the caller can log the real reason.
+pub fn abortWindow(secs: usize) AbortReason {
+    const bs = uefi.system_table.boot_services orelse return .no_console;
+    const con = uefi.system_table.con_in orelse return .no_console;
     con.reset(false) catch {};
     var ticks: usize = secs * 10;
     while (ticks > 0) : (ticks -= 1) {
-        if (con.readKeyStroke()) |_| return true else |_| {}
+        if (con.readKeyStroke()) |_| return .key_pressed else |_| {}
         bs.stall(100_000) catch {};
     }
-    return false;
+    return .timeout;
 }
 
 // ---------------------------------------------------------------------------
-// Composite: a single gate every write stage must pass through.
+// Composite gate — prints every state line unconditionally, then decides.
 // ---------------------------------------------------------------------------
 
 pub const Gate = enum { proceed, hold };
 
-/// Combine every gate above into one decision. Prints exactly what it saw
-/// so the log alone tells you why a transaction did or did not fire.
+/// Report every gate's state and then return the overall decision. Calling
+/// code can log the full state even when stages would be stubbed or skipped;
+/// if the orchestrator never reaches stages, the user still sees why.
 pub fn gateForWrite(gpu: pci.Gpu, boot0_sample: u32) Gate {
-    // Arm file.
-    if (armState() == .disarmed) {
-        console.printLine("SAFETY: arm file \\i_know_what_i_am_doing.txt absent - no GPU writes");
-        return .hold;
+    var held = false;
+
+    // --- 1. CHIP-ID ---------------------------------------------------------
+    if (chipIdOk(boot0_sample)) {
+        console.printLine("SAFETY: PMC_BOOT_0 looks like a live NVIDIA chip id");
+    } else {
+        console.printLine("SAFETY: PMC_BOOT_0 does NOT look like a live NVIDIA chip id - hold");
+        held = true;
     }
-    // BDF pin.
-    if (bdfPin()) |pin| {
-        if (!matchesBdf(gpu, pin)) {
-            console.printLine("SAFETY: this card is not the BDF pinned in \\tx-select-bdf.txt - skipped");
-            return .hold;
-        }
-        console.printLine("SAFETY: BDF pin matches this card");
+
+    // --- 2. BDF PIN ---------------------------------------------------------
+    switch (bdfPinState()) {
+        .absent => console.printLine("SAFETY: BDF pin \\tx-select-bdf.txt absent - no card filter"),
+        .malformed => {
+            console.printLine("SAFETY: BDF pin \\tx-select-bdf.txt is unparseable - hold (a typo must not widen the filter)");
+            held = true;
+        },
+        .pinned => |pin| {
+            if (matchesBdf(gpu, pin)) {
+                console.printLine("SAFETY: BDF pin matches this card");
+            } else {
+                console.printLine("SAFETY: BDF pin does NOT match this card - skipped");
+                held = true;
+            }
+        },
     }
-    // Chip-id sanity.
-    if (!chipIdOk(boot0_sample)) {
-        console.printLine("SAFETY: PMC_BOOT_0 does not look like a live NVIDIA chip id - no GPU writes");
-        return .hold;
+
+    // --- 3. ARM FILE --------------------------------------------------------
+    switch (armState()) {
+        .armed => console.printLine("SAFETY: arm file \\i_know_what_i_am_doing.txt present"),
+        .disarmed => {
+            console.printLine("SAFETY: arm file \\i_know_what_i_am_doing.txt absent - no GPU writes");
+            held = true;
+        },
     }
-    // Countdown.
+
+    if (held) return .hold;
+
+    // --- 4. COUNTDOWN -------------------------------------------------------
     console.printLine("SAFETY: all gates open - write stage begins in 5 s, press any key to abort");
-    if (abortWindow(5)) {
-        console.printLine("SAFETY: operator pressed a key - aborting, no GPU writes");
-        return .hold;
+    switch (abortWindow(5)) {
+        .timeout => return .proceed,
+        .key_pressed => {
+            console.printLine("SAFETY: operator pressed a key - aborting, no GPU writes");
+            return .hold;
+        },
+        .no_console => {
+            console.printLine("SAFETY: no console input available, cannot confirm abort window - hold");
+            return .hold;
+        },
     }
-    return .proceed;
+}
+
+test "chipIdOk accepts known architectures and rejects sentinels" {
+    try std.testing.expect(chipIdOk(0x162000a1)); // TU106 2060, from TX-LOG-TRACE
+    try std.testing.expect(chipIdOk(0x164000a1));
+    try std.testing.expect(chipIdOk(0x172000a1));
+    try std.testing.expect(chipIdOk(0x194000a1));
+    try std.testing.expect(!chipIdOk(0));
+    try std.testing.expect(!chipIdOk(0xffffffff));
+    try std.testing.expect(!chipIdOk(reg.PRIV_VIOLATION));
+    try std.testing.expect(!chipIdOk(0x062000a1)); // low byte of arch alone must not match
+    try std.testing.expect(!chipIdOk(0x140000a1)); // Volta, not in scope
+}
+
+test "parseBdf is strict" {
+    const p = parseBdf("0000:01:00.0").?;
+    try std.testing.expectEqual(@as(usize, 1), p.bus);
+    try std.testing.expectEqual(@as(usize, 0), p.fun);
+    try std.testing.expect(parseBdf("0000:01:00") == null); // missing function
+    try std.testing.expect(parseBdf("0000:01:00.0xyz") == null); // trailing junk
+    try std.testing.expect(parseBdf("0000:01:00.0.1") == null);
+    try std.testing.expect(parseBdf("0000:100:00.0") == null); // bus > 0xff
+    try std.testing.expect(parseBdf("0000:01:20.0") == null); // dev > 0x1f
+    try std.testing.expect(parseBdf("0000:01:00.8") == null); // fun > 7
+    try std.testing.expect(parseBdf("11111111111111111:01:00.0") == null); // would wrap usize
 }

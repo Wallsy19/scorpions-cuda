@@ -45,15 +45,19 @@ pub fn run(gpus: []const pci.Gpu) usize {
         // against what this read shows.
         const m1 = sample.readOnly(gpu);
 
+        // Safety gate runs BEFORE the asset check so the user ALWAYS sees the
+        // full gate state on a boot - even a stick with no asset files logs
+        // what the guardrails would have said. On a hold the countdown is
+        // skipped and stages never fire; on a pass without assets the gate
+        // confirms the stick is armed but assets are the next thing to get
+        // right. Fail-closed is unchanged either way.
+        const gate = safety.gateForWrite(gpu, m1.boot0 orelse 0);
+
         if (!assets.present(name)) {
             console.printLine("TX: card not touched, family files absent, no GPU writes");
             continue;
         }
-
-        // Safety gate: arm file, BDF pin, chip-id sanity, countdown. Any
-        // failure here holds the transaction before the first write - the
-        // orchestrator is fail-closed by construction.
-        if (safety.gateForWrite(gpu, m1.boot0 orelse 0) == .hold) continue;
+        if (gate == .hold) continue;
 
         // M2/M3: the write stages, each gated on the previous one actually
         // running. Any `.skipped` or `.failed` aborts the card's transaction

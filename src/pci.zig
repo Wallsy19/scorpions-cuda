@@ -29,7 +29,6 @@ pub fn findDisplays(out: []Gpu) usize {
 
     var n: usize = 0;
     for (handles) |handle| {
-        if (n == out.len) break;
         const pci = (bs.openProtocol(PciIo, handle, .{
             .get_protocol = .{ .agent = uefi.handle },
         }) catch continue) orelse continue;
@@ -39,6 +38,10 @@ pub fn findDisplays(out: []Gpu) usize {
         if (vendor == 0xffff or vendor == 0x0000) continue;
         const class = pci.cfgRead32(0x08) orelse continue;
         if (vendor != nvidia or loc[3] != 0 or (class >> 24) != 0x03) continue;
+        if (n == out.len) {
+            console.printLine("GPU: more NVIDIA display adapters than this build tracks - extra cards ignored, no GPU writes to them");
+            break;
+        }
         _ = pci.enableMemory();
         out[n] = .{
             .handle = handle,
