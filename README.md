@@ -435,7 +435,7 @@ stages run. They sit next to the gates, and each is opt-in on the stick.
   arm file, the stick must also carry `\tx-tested-cards.txt` listing the
   card's `VVVV:DDDD`, or the explicit opt-out `\skip-tested-cards.txt`. A
   missing list with no opt-out holds every stage arm. See
-  [Device-ID whitelist](#the-four-safety-gates).
+  [Device-ID whitelist](#the-safety-gates).
 
 **Nothing on your card changes while every arm file is absent.** Chip-id,
 the device-ID whitelist, BDF pin, the per-stage arm files and the 5-second
