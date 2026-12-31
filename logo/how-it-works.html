@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<!-- how-it-works.png is made from this page, 1080 pixels wide and at twice the size, with a browser
+     that has no window: headless, hide-scrollbars, force-device-scale-factor=2, screenshot.
+     Register map follows src/reg.zig. The SM count example uses an RTX 2060 (TU106)
+     reporting 30 SMs enabled; upstream's SEC2 path flips the feature-mask SRAM mirror. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>How Scorpions CUDA works</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { width: 1080px; background: #0e0304; color: #efe4e4; font: 18px/1.4 "Segoe UI", sans-serif; }
+  main { padding: 30px 40px 28px;
+         background: linear-gradient(#ff3b3410 1px, transparent 1px) 0 -1px / 24px 24px,
+                     linear-gradient(90deg, #ff3b3410 1px, transparent 1px) -1px 0 / 24px 24px; }
+  h1, h2 { font-family: Bahnschrift, "Segoe UI", sans-serif; font-weight: 600; }
+  code, .addr, .chain small { font-family: Consolas, monospace; }
+  header { display: flex; align-items: center; gap: 20px; margin-bottom: 24px; }
+  header img { width: 84px; height: 84px; mix-blend-mode: lighten; }
+  h1 { font-size: 30px; line-height: 1.2; }
+  h1 b, .hot { color: #ff5148; }
+  h2 { font-size: 22px; margin-bottom: 16px; }
+  h2 b { letter-spacing: .06em; }
+  .before h2 { color: #c9b3b3; }
+  .after h2 { color: #ff5148; }
+  section { border-top: 1px solid #5c1c1e; padding-top: 20px; }
+  .dim { color: #bda6a6; }
+
+  .before { display: grid; grid-template-columns: 236px 1fr; column-gap: 40px; padding-bottom: 24px; }
+  .before h2 { grid-column: 1 / 3; }
+  .chain div { border: 1.5px solid #7a5557; border-radius: 4px; background: #1d0a0b; text-align: center; padding: 9px 6px; }
+  .chain small { display: block; font-size: 15px; color: #bda6a6; }
+  .chain .card { border-color: #ff4a42; background: #3a0d0f; font-weight: 600; }
+  .chain .card small { font-weight: 400; color: #f0c9c7; }
+  .chain svg { display: block; margin: 0 auto; width: 20px; height: 30px; }
+  .before p + p { margin-top: 5px; }
+  .space { display: flex; gap: 26px; margin: 8px 0 18px; }
+
+  .mask { display: flex; height: 56px; border: 2px solid #a08080; border-radius: 4px; background: #1d0a0b; overflow: hidden; }
+  .mask div { display: flex; align-items: center; justify-content: center; white-space: nowrap; font-size: 15px; color: #efe4e4; }
+  .lit   { flex: 30; background: #6b5354; font-weight: 600; }
+  .dark  { flex: 18; background: repeating-linear-gradient(135deg, #3d2526 0 6px, #2a1617 6px 12px); border-left: 2px solid #a08080; color: #8a6c6c; }
+  .addr { display: flex; justify-content: space-between; font-size: 15px; color: #bda6a6; margin-top: 4px; }
+  .small { width: 390px; }
+  .free { flex: 1; height: 56px; border: 1.5px dashed #7a5557; border-radius: 4px; color: #bda6a6; font-size: 16px;
+          line-height: 1.3; display: flex; align-items: center; justify-content: center; text-align: center; padding: 0 10px; }
+  .log { display: inline-block; border: 1px solid #5c1c1e; border-radius: 4px; background: #1d0a0b; padding: 5px 12px;
+         margin: 7px 0 8px; font-size: 17px; }
+
+  ol { list-style: none; padding: 0; }
+  li { display: grid; grid-template-columns: 40px 1fr auto; align-items: baseline; padding: 6px 0; column-gap: 4px; }
+  .n { width: 27px; height: 27px; border-radius: 4px; background: #e0211e; color: #fff; font: 600 17px Bahnschrift, sans-serif;
+       display: inline-flex; align-items: center; justify-content: center; }
+  li code { font-size: 17px; color: #d9c3c3; white-space: pre; }
+  li code b { color: #ff6a61; }
+  .big { margin: 14px 0 16px 44px; }
+  .big .mask { border-color: #ff6a61; box-shadow: 0 0 22px #ff2a2240; }
+  .new { flex: 1; background: linear-gradient(#e8332c, #b51512); color: #fff; font-weight: 600; font-size: 20px; }
+  .end { margin: 8px 0 0 44px; font-weight: 600; }
+  footer { margin-top: 20px; border-top: 1px solid #5c1c1e; padding-top: 14px; font-size: 16px; color: #bda6a6; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <img src="scorpion.webp" alt="">
+    <h1>RTX 20, GTX 16, RTX 30 and RTX 40: why some CUDA cores stay dark, and what Scorpions <b>CUDA</b> does</h1>
+  </header>
+
+  <section class="before">
+    <h2><b>BEFORE</b> / every normal start</h2>
+    <div class="chain">
+      <div>Processor</div>
+      <svg viewBox="0 0 20 30"><path d="M10 0v20" stroke="#a08080" stroke-width="2"/><path d="M4 18h12l-6 10z" fill="#a08080"/></svg>
+      <div>PCIe slot (root port)<small>00:01.0</small></div>
+      <svg viewBox="0 0 20 30"><path d="M10 0v20" stroke="#a08080" stroke-width="2"/><path d="M4 18h12l-6 10z" fill="#a08080"/></svg>
+      <div class="card">Graphics card<small>01:00.0, TU106 silicon</small></div>
+    </div>
+    <div>
+      <p>At power-on the card re-fills its feature-mask SRAM from factory fuses:</p>
+      <div class="space">
+        <div class="small">
+          <div class="mask"><div class="lit">30 SMs enabled</div><div class="dark">18 SMs dark</div></div>
+          <div class="addr"><span>SM 0</span><span>SM 47</span></div>
+        </div>
+        <div class="free">The silicon has all 48 SMs; the factory mask hides the 18 above the SKU</div>
+      </div>
+      <p>The driver reads the mask and gates workloads to the lit SMs:</p>
+      <code class="log">FUSE_SS_PLM (0x8200fc) = 0x0007_0077  (locked, stock readout)</code>
+      <p><b>So the card advertises 1920 CUDA cores. The other 1152 are present but unreachable.</b></p>
+    </div>
+  </section>
+
+  <section class="after">
+    <h2><b>AFTER</b> / Scorpions CUDA, from the USB stick, before Windows or Linux starts</h2>
+    <ol>
+      <li><span class="n">1</span><span>Detach the firmware GOP driver, claim exclusive PciIo on the card</span><code>M1 <b>tx_detach</b></code></li>
+      <li><span class="n">2</span><span>Scrub the WPR2 region, ignite FWSEC through its signed entry</span><code>M2 <b>tx_fwsec</b></code></li>
+      <li><span class="n">3</span><span>Load the signed SEC2 booter archive into Falcon IMEM / DMEM</span><code>M3 <b>tx_portal</b></code></li>
+      <li><span class="n">4</span><span>Fire SEC2 to patch the feature-mask mirror and verify_execution</span><code>M3 <b>tx_booter</b></code></li>
+    </ol>
+    <div class="big">
+      <div class="mask"><div class="new">48 SMs enabled, all of the silicon</div></div>
+      <div class="addr"><span>SM 0</span><span>SM 47</span></div>
+    </div>
+    <ol>
+      <li><span class="n">5</span><span>Read the fuse-mask register back through the patched mirror</span><code>read <b>FUSE_SS_PLM</b></code></li>
+    </ol>
+    <p class="end"><span class="hot">Unlocked readout: Windows or Linux starts with all CUDA cores live.</span> Anything else: every register is put back.</p>
+  </section>
+
+  <footer>
+    <p>Illustrative values. Actual SM counts and the exact register map vary by family (TU10x / TU11x / GA10x / AD10x); the real map lives in <code>src/reg.zig</code> and <code>src/tx_booter.zig</code>. The SEC2 path is a Zig port of upstream <a style="color:#f0c9c7" href="https://github.com/physicsdolphin/nv-uefi-unlocker">physicsdolphin/nv-uefi-unlocker</a>.</p>
+    <p>Nothing is flashed. The patched feature mask lives in SRAM, which the real factory fuses re-fill on cold power-cycle, so a restart brings the card back to stock. Turing cards also need <code>EnableGpuFirmware=1</code> on Windows and a fresh boot (not a hibernate resume) for the unlock to carry into the OS.</p>
+  </footer>
+</main>
+</body>
+</html>

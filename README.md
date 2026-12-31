@@ -96,6 +96,8 @@ It also runs perfectly well on its own, started directly by the firmware as
 
 ## How it works
 
+![How Scorpions CUDA works, illustrated with an RTX 2060 (TU106). Before: the factory fuses re-fill the feature-mask SRAM at power-on, the card advertises 30 SMs out of 48 physical, and the driver gates CUDA workloads to those 30. After: the UEFI app detaches the GOP driver, scrubs WPR2, loads the signed SEC2 booter through FWSEC, and fires SEC2 to patch the feature-mask mirror; the register reads back unlocked, all 48 SMs enabled, and Windows or Linux starts with every CUDA core live. Anything else: every register is put back. A cold restart clears it all.](logo/how-it-works.png)
+
 It runs as a **DXE-phase UEFI application** — before any OS driver has claimed
 the GPU, which is the only time this class of work is possible. The sequence in
 [`src/main.zig`](src/main.zig):
