@@ -51,6 +51,11 @@ fn rollbackPartialArm(gpu: pci.Gpu, detach_ran: bool) void {
 pub fn run(gpus: []const pci.Gpu) usize {
     var completed: usize = 0;
     for (gpus) |gpu| {
+        // One flush per card, including every `continue` (skip, hold, and
+        // `.failed` abort) and the completed-sequence path. Gate state is
+        // already printed by the time any of those exits run.
+        defer console.flushToStick();
+
         const name = family.of(gpu.device_id) orelse {
             console.printLine("TX: card skipped, no family mapping, no GPU writes");
             continue;

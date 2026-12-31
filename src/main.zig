@@ -13,6 +13,7 @@ const chain = @import("chain.zig");
 pub fn main() uefi.Status {
     console.printLine("Scorpions CUDA");
     console.printLine("GPL-2.0-only. Credit: physicsdolphin/nv-uefi-unlocker");
+    console.printLine("LOG: boot captured in this file - \\scorpions-cuda.log on the boot volume");
 
     if (uefi.system_table.boot_services) |bs| {
         bs.setWatchdogTimer(0, 0, null) catch {};
@@ -27,5 +28,10 @@ pub fn main() uefi.Status {
     }
 
     console.printLine("Starting the operating system");
-    return chain.startOs();
+    const status = chain.startOs();
+    // Safety net: chain.startOs returns only when no loader took control
+    // (or a started loader returned). Also covers a boot that ran no card
+    // loop. Successful StartImage never reaches here; tryStart flushed first.
+    console.flushToStick();
+    return status;
 }

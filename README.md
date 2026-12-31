@@ -251,6 +251,10 @@ the fourth (the countdown) only fires once the first three have opened
 and the family's asset files are present, so the "write stage begins"
 line never appears on a run that could not have touched the card.
 
+The one disk-write exception is `\scorpions-cuda.log` on the boot volume:
+every boot overwrites that file with the latest run's console log. No other
+file on the stick is written.
+
 ### The four safety gates
 
 They are checked in this order.
@@ -330,6 +334,10 @@ countdown runs.
 > on a stick with assets present, that stage can fire on your card. There
 > is no undo for a mis-fire of M2–M3. Treat the three disarmed boots below
 > as mandatory, not optional. Arm one stage at a time.
+
+- **Log file on the stick.** This program writes `\scorpions-cuda.log` to
+  the stick on every boot (every exit point), overwriting the prior run's
+  log. This is the ONLY write the program makes to the stick on any boot.
 
 **Nothing on your card changes while every arm file is absent.** Chip-id,
 BDF pin, the per-stage arm files and the 5-second countdown all have to

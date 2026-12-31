@@ -51,6 +51,39 @@ pub fn readBoot(path: [*:0]const u16, buf: []u8) ?[]u8 {
     return buf[0..total];
 }
 
+/// Open `path` on the boot volume for write, creating it if needed, and
+/// leave the file empty. Any prior file is deleted first so the create is
+/// always a fresh, truncated file — more reliable here than GetInfo/SetInfo
+/// of EFI_FILE_INFO, whose trailing UCS-2 name must be sized exactly.
+/// Open mode is READ|WRITE|CREATE; attributes are 0 (not read-only).
+/// On failure `buf_out` is left null and the function returns false.
+pub fn openOrCreateOnBoot(path: [*:0]const u16, buf_out: *?*File) bool {
+    buf_out.* = null;
+    const root = bootRoot() orelse return false;
+    defer root.close() catch {};
+
+    if (root.open(path, .read_write, .{})) |existing| {
+        const deleted = existing.delete() catch return false;
+        if (!deleted) return false;
+    } else |_| {}
+
+    const created = root.open(path, .read_write_create, .{}) catch return false;
+    buf_out.* = created;
+    return true;
+}
+
+/// Write every byte of `bytes`. Returns false on any UEFI error or a
+/// zero-length write that would otherwise stall the loop.
+pub fn writeAll(file: *File, bytes: []const u8) bool {
+    var rest = bytes;
+    while (rest.len > 0) {
+        const n = file.write(rest) catch return false;
+        if (n == 0) return false;
+        rest = rest[n..];
+    }
+    return true;
+}
+
 pub fn utf16(comptime ascii: []const u8) [*:0]const u16 {
     const wide = comptime blk: {
         var out: [ascii.len:0]u16 = undefined;

@@ -600,6 +600,9 @@ fn tryStart(bs: *uefi.tables.BootServices, handle: uefi.Handle, path: [*:0]const
 
     console.print("CHAIN: starting ");
     console.printLine(label);
+    // Persist the log before LoadImage/StartImage: once the OS loader runs,
+    // UEFI tears down our handles and a later flush cannot open the stick.
+    console.flushToStick();
     const image = bs.loadImage(false, uefi.handle, .{ .device_path = full }) catch {
         console.printLine("CHAIN: LoadImage failed - control stays here, trying the next target");
         return null;
