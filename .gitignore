@@ -22,7 +22,6 @@
 /AGENTS.md
 /Claude.md
 
-# Grok review outputs (the prompt and runner are tracked; each run's output is not).
-/tools/grok-review*.json
-/tools/grok-review*.md
+# Helper prompts, scripts and their output stay local.
+*grok*
 /tools/drafts/
