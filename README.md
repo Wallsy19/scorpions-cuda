@@ -381,6 +381,26 @@ stages run. They sit next to the gates, and each is opt-in on the stick.
   is still required. This is the right first real-hardware boot for an
   armed stick — zero GPU-state risk, full code path exercised.
 
+- **Mock-GPU mode.** `\mock-gpu.txt` on the boot volume skips real PCI
+  discovery and injects one synthetic card at BDF `0000:00:00.0` whose
+  BAR0 is a 1 MiB BSS scratch. Every BAR0 read, write, and poll goes to
+  that scratch; polls that would wait on a hardware handshake force the
+  expected value in and log `MOCK: pollUs forced ...` so no reader can
+  mistake it for real firmware progress. The file's optional one-line
+  content is `VVVV:DDDD[:family]` where family is
+  `tu10x | tu11x | ga102 | ad102`; missing fields default to
+  `10de:1f82:tu10x`. A present-but-malformed file still activates mock
+  mode with defaults, with one log line naming the parse failure — a
+  bogus file never silently disables mock. Every existing safety gate
+  still applies: the mock card must pass the device-ID whitelist (or
+  skip marker), the BDF pin, chip-id, manifest, arm files, and the
+  5-second countdown. Dry-run coexists with mock-GPU and wins at the
+  write intercept, so a stick with both files logs the planned writes
+  as `DRY:` and the mock scratch is not touched. Mock-GPU is a
+  **testing** layer, not a hardware mitigation — it catches
+  orchestration bugs on any PC (laptop, QEMU, build server) before a
+  dry-run on the real card.
+
 - **Log to stick.** On every boot the program mirrors each console line
   into a 64 KiB buffer and writes it to `\scorpions-cuda.log` on the
   boot volume at every exit point (chainload, stage failure, no-card
@@ -443,6 +463,19 @@ countdown all have to agree, and the assets have to be present. The three
 disarmed boots below exercise everything *except* the GPU writes, so you
 can verify the gates, the family mapping and the chainload behaviour on
 your own hardware before you arm anything.
+
+0. **Mock-GPU shakedown on any PC.** Before touching a real card, copy
+   `unlock.efi` to a USB stick as `\EFI\BOOT\BOOTX64.EFI` and add
+   `\mock-gpu.txt` (empty, or one line `VVVV:DDDD[:family]`). Boot any
+   UEFI PC — laptop, QEMU, build server, no NVIDIA card needed. The log
+   should start with
+   `SAFETY: mock-gpu.txt present - synthetic GPU 10de:1f82 (tu10x), no real card touched`,
+   then the usual gates and `MOCK: wrote BAR0[...]` / `MOCK: pollUs
+   forced ...` lines as the stages run against the scratch BAR. Repeat
+   with the full arm-file set and `\manifest.sha256` /
+   `\tx-tested-cards.txt` present to exercise every orchestration path
+   before you boot on the real card. Delete `\mock-gpu.txt` before the
+   dry-run step below.
 
 1. **Disarmed sanity boot (no assets).** Copy `unlock.efi` to a USB stick
    as `\EFI\BOOT\BOOTX64.EFI`. Nothing else on the stick. Boot it. You

@@ -52,6 +52,7 @@ const reg = @import("reg.zig");
 const dry_run = @import("dry_run.zig");
 const manifest = @import("manifest.zig");
 const cardlist = @import("cardlist.zig");
+const mock_gpu = @import("mock_gpu.zig");
 
 // ---------------------------------------------------------------------------
 // 1. Arm files
@@ -239,6 +240,11 @@ pub const Gate = enum { proceed, hold };
 /// any_armed all pass.
 pub fn reportState(gpu: pci.Gpu, boot0_sample: u32) Gate {
     var held = false;
+
+    // --- MOCK-GPU (supplement; not a gate) ----------------------------------
+    // Printed before the chip-id gate so operators see mock mode is live
+    // before interpreting any register value below it.
+    mock_gpu.report();
 
     // --- 1. CHIP-ID ---------------------------------------------------------
     if (chipIdOk(boot0_sample)) {

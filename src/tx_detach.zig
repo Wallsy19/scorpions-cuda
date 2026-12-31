@@ -13,6 +13,7 @@ const pci = @import("pci.zig");
 const PciIo = @import("pci_io.zig").PciIo;
 const console = @import("console.zig");
 const files = @import("files.zig");
+const mock_gpu = @import("mock_gpu.zig");
 
 const DevicePath = uefi.protocol.DevicePath;
 const GraphicsOutput = uefi.protocol.GraphicsOutput;
@@ -457,6 +458,23 @@ pub fn detach_and_claim(pci_handle: Handle) ?Claim {
 }
 
 pub fn detach_and_claim_opts(pci_handle: Handle, opts: ClaimOpts) ?Claim {
+    // Mock-GPU short-circuit. The synthetic card has no real UEFI handle, so
+    // openProtocol / DisconnectController / the direct io.attributes and
+    // io.pci.write calls below would hit undefined function pointers or an
+    // invalid handle. Log the shape of the work the real path would have
+    // done and return a plausible Claim so the orchestrator continues into
+    // tx_fwsec / tx_portal / tx_booter, whose BAR0 and DMA work is all
+    // mock-backed. The returned Claim has an empty baseline and no initial
+    // attributes to restore - the mock card has no prior state to preserve.
+    if (mock_gpu.active) {
+        logLine("MOCK: tx_detach would open PciIo, disconnect driver, claim exclusive on BDF 0000:00:00.0");
+        return .{
+            .baseline = @splat(0),
+            .initial_attrs = null,
+            .target_gop_seen = false,
+            .rebuild_allowed = opts.disconnect,
+        };
+    }
     logLine("staged console/driver detach begin (TOTORONG craft)");
     logDisplayTopology(pci_handle);
 
@@ -582,6 +600,16 @@ pub fn detach_and_claim_opts(pci_handle: Handle, opts: ClaimOpts) ?Claim {
 }
 
 pub fn restore_vga(io: *PciIo, initial_attrs: ?u64) void {
+    // Mock-GPU: the real path calls io.attributes() and cfgRead16() directly
+    // on the PciIo function pointers. mock_pci_io's attributes pointer is
+    // undefined, so guard here instead of relying on the Zig-wrapper mock
+    // short-circuit (restore_vga goes via raw io.attributes).
+    if (mock_gpu.active) {
+        logFmt("MOCK: tx_detach would restore VGA attributes 0x{x} on BDF 0000:00:00.0 (no real card)", .{
+            (initial_attrs orelse 0) & VGA_ATTR_MASK,
+        });
+        return;
+    }
     const vga = (initial_attrs orelse 0) & VGA_ATTR_MASK;
     if (vga == 0) {
         logFmt("VGA-RESTORE: pre-claim VGA subset empty (raw=0x{x}) - chain-2 cannot engage on this board; IO|MEMORY-only (0x300) is the usual shape, not proof of no legacy-VGA conflict", .{

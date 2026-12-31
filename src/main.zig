@@ -9,6 +9,7 @@ const console = @import("console.zig");
 const pci = @import("pci.zig");
 const tx = @import("tx.zig");
 const chain = @import("chain.zig");
+const mock_gpu = @import("mock_gpu.zig");
 
 pub fn main() uefi.Status {
     console.printLine("Scorpions CUDA");
@@ -18,6 +19,13 @@ pub fn main() uefi.Status {
     if (uefi.system_table.boot_services) |bs| {
         bs.setWatchdogTimer(0, 0, null) catch {};
     }
+
+    // Mock-GPU opt-in has to be resolved BEFORE discovery, because findDisplays
+    // checks mock_gpu.active to inject the synthetic card instead of probing
+    // PciIo. seedRegisters pre-populates the mock BAR0 so the M1 sample reads
+    // plausible register values. Both calls are idempotent.
+    mock_gpu.load();
+    mock_gpu.seedRegisters();
 
     var gpus: [8]pci.Gpu = undefined;
     const n = pci.findDisplays(&gpus);

@@ -9,6 +9,7 @@ const uefi = std.os.uefi;
 const PciIo = @import("pci_io.zig").PciIo;
 const console = @import("console.zig");
 const family = @import("family.zig");
+const mock_gpu = @import("mock_gpu.zig");
 
 pub const nvidia: u16 = 0x10de;
 
@@ -23,6 +24,35 @@ pub const Gpu = struct {
 };
 
 pub fn findDisplays(out: []Gpu) usize {
+    // Mock-GPU short-circuit: skip real PciIo probing entirely and inject one
+    // synthetic card at BDF 0000:00:00.0 with the configured VID:DID. The
+    // Zig wrappers on `mock_gpu.mock_pci_io` short-circuit on mock_gpu.active
+    // before dereferencing any function pointer, so the only call paths that
+    // touch `mock_pci_io` are the DMA stubs installed by mock_gpu.load().
+    if (mock_gpu.active) {
+        if (out.len == 0) return 0;
+        out[0] = .{
+            .handle = undefined,
+            .pci = &mock_gpu.mock_pci_io,
+            .device_id = mock_gpu.fake_did,
+            .seg = 0,
+            .bus = 0,
+            .dev = 0,
+            .fun = 0,
+        };
+        var line: [96]u8 = undefined;
+        const text = std.fmt.bufPrint(&line, "GPU {x:0>4}:{x:0>4} at 0000:00:00.0 (MOCK, no real card touched)", .{
+            mock_gpu.fake_vid, mock_gpu.fake_did,
+        }) catch "GPU MOCK at 0000:00:00.0";
+        console.printLine(text);
+        if (family.of(mock_gpu.fake_did)) |name| {
+            console.print("  family ");
+            console.printLine(name);
+        } else {
+            console.printLine("  no CUDA cores family mapping");
+        }
+        return 1;
+    }
     const bs = uefi.system_table.boot_services orelse return 0;
     const handles = (bs.locateHandleBuffer(.{ .by_protocol = &PciIo.guid }) catch return 0) orelse return 0;
     defer bs.freePool(@ptrCast(@alignCast(handles.ptr))) catch {};

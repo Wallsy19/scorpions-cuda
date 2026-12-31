@@ -36,6 +36,7 @@ const dry_run = @import("dry_run.zig");
 const files = @import("files.zig");
 const manifest = @import("manifest.zig");
 const cardlist = @import("cardlist.zig");
+const mock_gpu = @import("mock_gpu.zig");
 const tx_detach = @import("tx_detach.zig");
 const tx_fwsec = @import("tx_fwsec.zig");
 const tx_portal = @import("tx_portal.zig");
@@ -57,6 +58,13 @@ pub fn run(gpus: []const pci.Gpu) usize {
     // sees the same cached table.
     manifest.load(files.utf16("\\manifest.sha256"));
     cardlist.load(files.utf16("\\tx-tested-cards.txt"));
+
+    // Mock-GPU: load and pre-seed registers before any stage reads BAR0. Both
+    // calls are idempotent - main.zig calls load() before findDisplays so the
+    // probe can inject the synthetic card, and the call here covers the case
+    // where findDisplays was bypassed in a future caller.
+    mock_gpu.load();
+    mock_gpu.seedRegisters();
 
     var completed: usize = 0;
     for (gpus) |gpu| {

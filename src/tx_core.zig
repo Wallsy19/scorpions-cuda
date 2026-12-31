@@ -23,6 +23,7 @@ const uefi = std.os.uefi;
 const pci = @import("pci.zig");
 const PciIo = @import("pci_io.zig").PciIo;
 const dry_run = @import("dry_run.zig");
+const mock_gpu = @import("mock_gpu.zig");
 
 pub const TxError = error{
     EIO,
@@ -65,6 +66,16 @@ pub const TxGpu = struct {
     bar: u8 = 0,
 
     pub fn read32(self: TxGpu, off: u32) TxError!u32 {
+        if (mock_gpu.active) {
+            if (self.bar != 0) return 0;
+            const v = mock_gpu.barRead32(@as(u64, off));
+            // The mock BAR never returns the BADF/0xffffffff poison values
+            // unless something explicitly wrote them; `inaccessible` still
+            // runs so a stage that writes a sentinel then reads it back
+            // gets the same error path as on real hardware.
+            if (inaccessible(v)) return TxError.EIO;
+            return v;
+        }
         const v = self.pci.barRead32(self.bar, @as(u64, off)) orelse return TxError.EIO;
         if (inaccessible(v)) return TxError.EIO;
         return v;
@@ -74,6 +85,10 @@ pub const TxGpu = struct {
     /// For registers where a BADF value is tolerable and the caller has to
     /// classify it (upstream notes this on the VGA workspace sweep).
     pub fn read32Raw(self: TxGpu, off: u32) u32 {
+        if (mock_gpu.active) {
+            if (self.bar != 0) return 0;
+            return mock_gpu.barRead32(@as(u64, off));
+        }
         return self.pci.barRead32(self.bar, @as(u64, off)) orelse 0xffffffff;
     }
 
@@ -81,11 +96,16 @@ pub const TxGpu = struct {
     /// a call here or through a helper that calls here. If this ever lands
     /// on a card where the caller did not pass every safety gate, that is
     /// a defect in the caller: this function does no checks of its own.
-    /// Dry-run intercepts here: the planned write is logged and the card is
-    /// not touched.
+    /// Dry-run intercepts here first; mock-GPU intercepts second, so when
+    /// both are active dry-run wins at the write intercept and the mock
+    /// BAR is not touched - reads still come from the mock BAR.
     pub fn write32(self: TxGpu, off: u32, value: u32) void {
         if (dry_run.active) {
             dry_run.logBarWrite(self.bar, @as(u64, off), value);
+            return;
+        }
+        if (mock_gpu.active) {
+            if (self.bar == 0) mock_gpu.barWrite32(@as(u64, off), value);
             return;
         }
         _ = self.pci.barWrite32(self.bar, @as(u64, off), value);
@@ -107,6 +127,17 @@ pub const TxGpu = struct {
     ) TxError!void {
         if (dry_run.active) {
             dry_run.logPoll(off, expect);
+            return;
+        }
+        if (mock_gpu.active) {
+            // Cheater-poll: if the mock scratch already satisfies the mask,
+            // succeed; otherwise write the expected value and succeed anyway.
+            // The log line marks every forced completion so no reader can
+            // mistake it for real firmware progress. Mock mode is for
+            // catching code-path bugs, not firmware semantics. Budget and
+            // the tolerated-timeout flag are ignored - a forced completion
+            // is always a success in mock.
+            if (self.bar == 0) mock_gpu.pollForced(off, mask, expect);
             return;
         }
         const bs = uefi.system_table.boot_services orelse return TxError.EIO;

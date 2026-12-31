@@ -9,6 +9,7 @@ const Guid = uefi.Guid;
 const Status = uefi.Status;
 const cc = uefi.cc;
 const dry_run = @import("dry_run.zig");
+const mock_gpu = @import("mock_gpu.zig");
 
 pub const PciIo = extern struct {
     poll_mem: *const anyopaque,
@@ -71,26 +72,43 @@ pub const PciIo = extern struct {
     }
 
     pub fn cfgRead16(self: *PciIo, offset: u32) ?u16 {
+        if (mock_gpu.active) return mock_gpu.cfgRead16(offset);
         var value: u16 = 0;
         if (self.pci.read(self, .u16, offset, 1, &value) != .success) return null;
         return value;
     }
 
     pub fn cfgRead32(self: *PciIo, offset: u32) ?u32 {
+        if (mock_gpu.active) return mock_gpu.cfgRead32(offset);
         var value: u32 = 0;
         if (self.pci.read(self, .u32, offset, 1, &value) != .success) return null;
         return value;
     }
 
     pub fn barRead32(self: *PciIo, bar: u8, offset: u64) ?u32 {
+        if (mock_gpu.active) {
+            // Mock BAR0 is the only one with real scratch backing; higher BARs
+            // (BAR1 VRAM aperture used by tx_fwsec) return the zero default,
+            // which is enough for the probe/readback path to not crash.
+            if (bar == 0) return mock_gpu.barRead32(offset);
+            return 0;
+        }
         var value: u32 = 0;
         if (self.mem.read(self, .u32, bar, offset, 1, &value) != .success) return null;
         return value;
     }
 
     pub fn barWrite32(self: *PciIo, bar: u8, offset: u64, value: u32) bool {
+        // Dry-run wins at the write intercept, before mock, so the DRY: log
+        // line is the sole record of the planned write and the mock scratch
+        // is not touched. Reads (above) still come from the mock BAR either
+        // way, which is what the dry-run+mock testing loop wants.
         if (dry_run.active) {
             dry_run.logBarWrite(bar, offset, value);
+            return true;
+        }
+        if (mock_gpu.active) {
+            if (bar == 0) mock_gpu.barWrite32(offset, value);
             return true;
         }
         var v: u32 = value;
@@ -102,6 +120,10 @@ pub const PciIo = extern struct {
             dry_run.logCfgWrite(offset, value);
             return true;
         }
+        if (mock_gpu.active) {
+            mock_gpu.cfgWriteLog(offset, value, 16);
+            return true;
+        }
         var v: u16 = value;
         return self.pci.write(self, .u16, offset, 1, &v) == .success;
     }
@@ -109,6 +131,10 @@ pub const PciIo = extern struct {
     pub fn cfgWrite32(self: *PciIo, offset: u32, value: u32) bool {
         if (dry_run.active) {
             dry_run.logCfgWrite(offset, value);
+            return true;
+        }
+        if (mock_gpu.active) {
+            mock_gpu.cfgWriteLog(offset, value, 32);
             return true;
         }
         var v: u32 = value;
