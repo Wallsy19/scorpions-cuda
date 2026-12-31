@@ -51,6 +51,7 @@ That project is GPL-2.0-only and so is this one. Keep the credit.
 | Safety gates (chip-id, device-ID whitelist, BDF pin, per-stage arm files, countdown) | **working** |
 | Hash-verified assets (`\manifest.sha256`) | **working** |
 | Dry-run mode (`\dry-run.txt`), log to stick (`\scorpions-cuda.log`) | **working** |
+| Mock-GPU mode (`\mock-gpu.txt`) — synthetic card for no-hardware shakedown | **working, QEMU-verified** |
 | **M1 — tx_detach (driver detach + exclusive claim)** | **ported, untested on hardware** |
 | **M2 — tx_fwsec (FWSEC ignition + WPR2 scrubber)** | **ported, untested on hardware** |
 | **M2 — tx_portal (Falcon IMEM/DMEM helpers)** | **ported, untested on hardware** |
@@ -474,8 +475,12 @@ your own hardware before you arm anything.
    forced ...` lines as the stages run against the scratch BAR. Repeat
    with the full arm-file set and `\manifest.sha256` /
    `\tx-tested-cards.txt` present to exercise every orchestration path
-   before you boot on the real card. Delete `\mock-gpu.txt` before the
-   dry-run step below.
+   before you boot on the real card. When arms are present you should
+   also see `TX-DETACH: MOCK: tx_detach would open PciIo, disconnect
+   driver, claim exclusive on BDF 0000:00:00.0` — that is the
+   handle-dependent path short-circuiting, which lets the stage body run
+   in mock without touching a UEFI handle. Delete `\mock-gpu.txt` before
+   the dry-run step below.
 
 1. **Disarmed sanity boot (no assets).** Copy `unlock.efi` to a USB stick
    as `\EFI\BOOT\BOOTX64.EFI`. Nothing else on the stick. Boot it. You
