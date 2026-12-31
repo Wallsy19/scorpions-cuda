@@ -11,25 +11,42 @@ That project is GPL-2.0-only and so is this one. Keep the credit.
 
 ## Status — read this first
 
+> ⚠️ **No build of this program has ever run on real NVIDIA hardware.**
+> The whole write transaction is a first-draft port of upstream's Rust and
+> has only been exercised by `zig build` and the QEMU chainload matrix
+> (QEMU has no NVIDIA card, so none of the write stages have ever fired).
+> The first boot on a real card is the first test. **Your GPU is at real
+> risk the moment you create `\i_know_what_i_am_doing.txt` on an armed
+> stick** — until then every safety gate holds and the write stages cannot
+> run. Start with the three disarmed sanity boots in
+> [How to test it on your own PC safely](#how-to-test-it-on-your-own-pc-safely)
+> before you ever arm the stick.
+
 | Stage | State |
 |---|---|
 | NVIDIA GPU discovery | **working** |
 | Family mapping (TU10x / TU11x / GA102 / AD102) | **working** |
 | Read-only register sample | **working** |
 | Firmware asset-file presence checks | **working** |
-| **GPU write transaction (M1–M3)** | **not implemented** |
+| Four safety gates (chip-id, BDF pin, arm file, countdown) | **working** |
+| **M1 — tx_detach (driver detach + exclusive claim)** | **ported, untested on hardware** |
+| **M2 — tx_fwsec (FWSEC ignition + WPR2 scrubber)** | **ported, untested on hardware** |
+| **M2 — tx_portal (Falcon IMEM/DMEM helpers)** | **ported, untested on hardware** |
+| **M3 — tx_booter (SEC2 booter fire + verify)** | **ported, untested on hardware** |
 | OS chainload | **working, tested in QEMU/OVMF** |
 
-**The unlock itself is not written yet.** Today the program finds your card,
-names its family, takes a read-only sample of its registers, reports what every
-safety gate sees, checks whether the firmware files are on the stick, and then
-*refuses to run a partial sequence* and boots your OS. It
-makes **no writes to the GPU at all**. If you run it expecting an unlock, you
-will get a clean boot and nothing else.
+All four GPU write stages are ported from upstream Rust and compile clean.
+None has been executed on real silicon yet, so the sequence is a first draft:
+register addresses and poll budgets are preserved byte-for-byte from upstream,
+but nothing about this build has been proved on a card. Three family-specific
+post-fire paths are deferred: the TU11x four-gate verify branch, `flr_phase`,
+`probe_post_console`, and the `\tx-tolerate-spin.txt` opt-in. The main
+`booter_fire` + `verify_execution` path is complete without them.
 
-Because nothing is written to the card, there is nothing on the card to roll
-back. The fail-safe posture is about not stranding you and not touching your
-disks — see [Fail-safe design](#fail-safe-design).
+Because every write stage sits behind the four safety gates, nothing on your
+card changes while the stick is disarmed. The fail-safe posture is about not
+stranding you and not touching your disks — see
+[Fail-safe design](#fail-safe-design).
 
 ---
 
@@ -110,13 +127,33 @@ the boot volume before stage 7 runs its countdown. The three state gates
 above are reported first, so a bare stick still logs what the guardrails
 saw. See [Asset file contract](#asset-file-contract).
 
-### 7. The transaction — currently stubbed
+### 7. The transaction — ported from upstream, not tested on hardware
 
 [`src/tx.zig`](src/tx.zig) runs the write stages in the order the upstream logs
-show — `tx_detach` → `tx_fwsec` → `tx_portal` → `tx_booter` — but only if the
-gates opened and the assets are present. Each stage is a stub today that logs
-its position and returns `skipped`, and any result other than `ran` abandons
-the card's sequence before the next stage.
+show — `tx_detach` → `tx_fwsec` → `tx_portal` (helpers) → `tx_booter`. All four
+are first-draft ports of upstream's Rust, routed through [`src/tx_core.zig`](src/tx_core.zig)
+for every BAR0 read/write/poll so there is one choke point for every GPU
+mutation. None has been executed against a real card yet.
+
+- [`src/tx_detach.zig`](src/tx_detach.zig) — stages GOP / PCI driver disconnect,
+  takes an EXCLUSIVE PciIo claim, enables IO|MEM|BME, snapshots config. Pure
+  UEFI protocol work; the only writes are two PCI config-space bits upstream
+  also writes (PM D0, command register).
+- [`src/tx_fwsec.zig`](src/tx_fwsec.zig) — parses the firmware image, computes
+  the WPR2/FB layout from live register state, fires FWSEC, runs the
+  `scrubber_if_needed` sweep on non-Turing families.
+- [`src/tx_portal.zig`](src/tx_portal.zig) — Falcon IMEM/DMEM load/verify
+  helpers; called from `tx_booter`.
+- [`src/tx_booter.zig`](src/tx_booter.zig) — loads the signed booter image,
+  patches the stock signature pointer, builds the WPR2 metadata block, fires
+  SEC2 (portal or direct FB), polls mailbox0 and classifies the verdict, then
+  runs `verify_execution`. Three family-specific post-fire paths are deferred
+  (flagged in the file header): the TU11x four-gate verify branch,
+  `flr_phase`, `probe_post_console`, and the `\tx-tolerate-spin.txt` opt-in.
+
+Any stage that does not return `.ran` aborts the card's sequence before the
+next write. Register addresses and poll budgets come from upstream byte-for-byte;
+nothing was inferred.
 
 ### 8. Chainload the OS
 
@@ -252,30 +289,58 @@ holds — a silent run cannot green-light a write.
 
 ## How to test it on your own PC safely
 
-**Nothing on your card will change until all four safety gates open.** Even
-then, the write stages are currently stubs that log their position and
-return `.skipped`, so today the program cannot write to the GPU no matter
-what you do with the arm file.
+> ⚠️ **No build has ever run on real NVIDIA hardware.** The first time you
+> arm the stick, you are the first person doing that. The safety gates stand
+> between you and any GPU write, but once you create
+> `\i_know_what_i_am_doing.txt` on an armed stick with assets present, the
+> write stages fire on your card. There is no undo for a mis-fire of M1–M3.
+> Treat the three disarmed boots below as mandatory, not optional.
 
-1. Copy `unlock.efi` to a USB stick as `\EFI\BOOT\BOOTX64.EFI`. Nothing
-   else is needed to start it.
-2. Don't create `\i_know_what_i_am_doing.txt` yet. Boot the stick. You
-   should see the M1 sample read your card, then three safety lines:
-   `PMC_BOOT_0 looks like a live NVIDIA chip id`, `BDF pin ... absent - no
-   card filter`, and `arm file \i_know_what_i_am_doing.txt absent - no GPU
-   writes`. Then `family files absent`, then your OS boots. If the chip-id
-   line says `does NOT look like`, stop and report it — don't go further.
-3. If you have more than one NVIDIA card, create `\tx-select-bdf.txt`
-   first, with the single-line BDF of the card you intend to target. Boot
-   again (still disarmed) and confirm the log says `SAFETY: BDF pin matches
-   this card` on the right one and `does NOT match` on the others. If it
-   says `unparseable`, fix the line — everything is held until you do.
-4. Only then — if and when the write stages actually exist — create
-   `\i_know_what_i_am_doing.txt` (any content, even empty). The 5-second
-   countdown runs; press any key to abort.
+**Nothing on your card changes while any gate is closed.** Chip-id, BDF
+pin, arm file and the 5-second countdown all have to agree, and the assets
+have to be present. The three disarmed boots below exercise everything
+*except* the GPU writes, so you can verify the gates, the family mapping
+and the chainload behaviour on your own hardware before you arm anything.
 
-Rollback: delete either `\i_know_what_i_am_doing.txt` or the EFI itself,
-or just unplug the stick. The program never writes to your system disk.
+1. **Disarmed sanity boot (no assets).** Copy `unlock.efi` to a USB stick
+   as `\EFI\BOOT\BOOTX64.EFI`. Nothing else on the stick. Boot it. You
+   should see: the M1 sample reading your card, then the three safety
+   lines — `PMC_BOOT_0 looks like a live NVIDIA chip id`,
+   `BDF pin ... absent - no card filter`, and
+   `arm file \i_know_what_i_am_doing.txt absent - no GPU writes` — then
+   `family files absent`, then your OS boots. If the chip-id line says
+   `does NOT look like`, **stop and report it** — don't go further, that's
+   the first gate catching something it doesn't recognise.
+
+2. **BDF pin test.** If you have more than one NVIDIA card, create
+   `\tx-select-bdf.txt` on the stick with the single-line BDF of the card
+   you intend to target. Boot again (still no arm file). Confirm the log
+   says `SAFETY: BDF pin matches this card` on the right one and
+   `does NOT match` on the others. If any card logs `unparseable`, fix the
+   line — everything stays held until you do.
+
+3. **Assets-present dry run.** Place the family's firmware asset files in
+   the layout [Asset file contract](#asset-file-contract) describes.
+   Boot *without* the arm file. The log should now show the asset check
+   passing but `arm file ... absent - no GPU writes`. No countdown, no
+   write. If you see the countdown line without the arm file present, stop
+   and open an issue — that's a safety bug.
+
+4. **Armed run (first real-hardware test — the card is now at risk).**
+   Create `\i_know_what_i_am_doing.txt` on the stick (any content, even
+   empty). Boot. The 5-second countdown runs; **press any key to abort**
+   if anything looks wrong in the state lines you saw on the three
+   disarmed boots. If you let it run, the four write stages execute in
+   sequence. Have a serial-log capture or phone camera on the boot screen
+   — the mailbox0 and EXCI lines from `tx_booter` are the only operator
+   signal if the run goes sideways. A cold power cycle resets every
+   volatile register on the GPU; it does not touch your disks.
+
+Rollback at any pre-write step: delete `\i_know_what_i_am_doing.txt` or
+the EFI itself, or just unplug the stick. The program never writes to your
+system disk. A fired-but-wedged `tx_booter` is cleared by a cold power
+cycle — pull the plug, wait 30 seconds, boot again without the arm file,
+and the card comes back to stock.
 
 ---
 
