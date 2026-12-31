@@ -32,13 +32,15 @@ That project is GPL-2.0-only and so is this one. Keep the credit.
 > ⚠️ **No build of this program has ever run on real NVIDIA hardware.**
 > The whole write transaction is a first-draft port of upstream's Rust and
 > has only been exercised by `zig build` and the QEMU chainload matrix
-> (QEMU has no NVIDIA card, so none of the write stages have ever fired).
+> (QEMU has no NVIDIA card; the stage bodies run against the mock-GPU
+> synthetic card for orchestration coverage, but no real Falcon/SEC2
+> silicon has ever been touched).
 > The first boot on a real card is the first test. **Your GPU is at real
 > risk the moment you create a per-stage arm file (`\arm-m1-detach.txt`
 > and the later `\arm-m2-*.txt` / `\arm-m3-booter.txt` markers) or the
 > legacy `\i_know_what_i_am_doing.txt` on an armed stick** — until then
 > every safety gate holds and the write stages cannot run. Start with the
-> three disarmed sanity boots in
+> mock-GPU shakedown and the four disarmed sanity boots in
 > [How to test it on your own PC safely](#how-to-test-it-on-your-own-pc-safely)
 > before you ever arm the stick.
 
@@ -459,8 +461,9 @@ stages run. They sit next to the gates, and each is opt-in on the stick.
 > arm a stage, you are the first person doing that. The safety gates stand
 > between you and any GPU write, but once you create a per-stage arm file
 > on a stick with assets present, that stage can fire on your card. There
-> is no undo for a mis-fire of M2–M3. Treat the three disarmed boots below
-> as mandatory, not optional. Arm one stage at a time.
+> is no undo for a mis-fire of M2–M3. Treat the mock-GPU shakedown and the
+> four disarmed boots below as mandatory, not optional. Arm one stage at a
+> time.
 
 - **Log file on the stick.** This program writes `\scorpions-cuda.log` to
   the stick on every boot (every exit point), overwriting the prior run's
@@ -481,10 +484,10 @@ stages run. They sit next to the gates, and each is opt-in on the stick.
 
 **Nothing on your card changes while every arm file is absent.** Chip-id,
 the device-ID whitelist, BDF pin, the per-stage arm files and the 5-second
-countdown all have to agree, and the assets have to be present. The three
-disarmed boots below exercise everything *except* the GPU writes, so you
-can verify the gates, the family mapping and the chainload behaviour on
-your own hardware before you arm anything.
+countdown all have to agree, and the assets have to be present. The four
+disarmed boots below (steps 1–4) exercise everything *except* the GPU
+writes, so you can verify the gates, the family mapping and the chainload
+behaviour on your own hardware before you arm anything.
 
 0. **Mock-GPU shakedown on any PC.** Before touching a real card, copy
    `unlock.efi` to a USB stick as `\EFI\BOOT\BOOTX64.EFI` and add
@@ -712,8 +715,12 @@ cross-volume chainload and the own-volume exclusion testable.
 so the chain exercises a real `LoadImage` + `StartImage` against a valid PE
 image, not just a file-exists check.
 
-Note that QEMU has no NVIDIA card, so it exercises discovery, the asset checks
-and the whole chainload — but it can never cover the transaction path.
+Note that QEMU has no NVIDIA card. Without extra opt-ins it exercises
+discovery, the asset checks and the whole chainload but not the stages. Add
+`\mock-gpu.txt` to an ESP (see the *Mock-GPU mode* supplement) and the four
+stage bodies execute against a synthetic card backed by a BSS BAR0 scratch,
+so the orchestration path is also covered end-to-end — the one thing that
+stays out of reach either way is real Falcon/SEC2 firmware semantics.
 
 [`qemu/FINDINGS.md`](qemu/FINDINGS.md) records what came out of mining 291
 upstream issues for real-hardware configurations, and which of those findings
