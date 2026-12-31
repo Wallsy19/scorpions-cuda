@@ -126,8 +126,26 @@ token, using the same ranges as the original:
 | `ga102` | `0x2200`–`0x223f`, `0x2400`–`0x25ff` |
 | `ad102` | `0x2600`–`0x28ff` |
 
-An unmapped card is skipped with no writes. Datacenter parts (A100, H100, L40)
-and the audio function fall outside these ranges by design.
+An unmapped card is skipped with no writes.
+
+**Why the ranges are what they are** — these match upstream byte-for-byte,
+and the gaps are deliberate:
+
+- The **TU10x / TU11x split at `0x1f81`** is a die boundary. NVIDIA ships
+  two separate `BooterLoadUcode` archives — TU102 for (TU102/104/106, the
+  20-series, Quadro RTX, CMP 40/50HX) and TU116 for (TU116/117, GTX 16
+  series, CMP 30HX). Merging the two ranges would route TU116 cards
+  through a TU102-signed booter. `0x1f81` is the first TU117 ID.
+- The **GA10x range omits `0x2240`–`0x22ff` on purpose.** Upstream
+  verified that block holds no GPU cores — only GA104/GA106/GA107
+  HD-audio functions, Ada/Blackwell audio functions, Tegra/Orin/THOR/GB10
+  ARM blocks, and the GH100 NVSwitch (Hopper). The class-03/function-0
+  enumeration filter already drops them; the gap is defence-in-depth
+  against a filter regression and should not be closed.
+- **Out of scope by design** (no entry, do not add): GA100 (A100, `0x20b0`),
+  A30 (`0x20c2`, `0x20f1`), anything `0x23xx` (Hopper), anything `0x2bxx`
+  and above (Blackwell, RTX 50-series). Pascal (GTX 10) and Volta never
+  supported upstream.
 
 ### 4. Sample the card, read-only
 
