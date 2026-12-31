@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<!-- banner.png is made from this page, 1920 pixels wide and at twice the size, with a browser
+     that has no window: headless, hide-scrollbars, force-device-scale-factor=2, screenshot.
+     The scorpion mascot is reused from the Scorpion's Rebar project (same brand family). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Scorpions CUDA banner</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { width: 1920px; height: 1080px; font-family: Bahnschrift, "Segoe UI", sans-serif;
+         background:
+           radial-gradient(ellipse at center, #3d0808 0%, #1a0304 55%, #0e0304 100%),
+           #0e0304;
+         background-blend-mode: normal;
+         overflow: hidden; color: #efe4e4; }
+  .grid {
+    position: absolute; inset: 0;
+    background-image:
+      linear-gradient(rgba(255,59,52,0.09) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255,59,52,0.09) 1px, transparent 1px);
+    background-size: 56px 56px;
+    mask-image: radial-gradient(ellipse at center, #000 0%, #000 55%, transparent 100%);
+    -webkit-mask-image: radial-gradient(ellipse at center, #000 0%, #000 55%, transparent 100%);
+  }
+  main {
+    position: relative; width: 1920px; height: 1080px;
+    display: grid; grid-template-columns: 820px 1fr; align-items: center;
+    padding: 0 80px 0 60px;
+  }
+  .shield {
+    width: 760px; height: 760px;
+    margin: 0 auto;
+    display: flex; align-items: center; justify-content: center;
+    position: relative;
+  }
+  .shield img {
+    width: 780px; height: 780px;
+    object-fit: contain;
+    position: relative;
+    filter: drop-shadow(0 0 50px rgba(255,30,30,0.5));
+  }
+  .text { position: relative; }
+  .brand {
+    font-size: 160px; font-weight: 800;
+    line-height: 0.95;
+    letter-spacing: 0.02em;
+  }
+  .brand .top {
+    display: block;
+    color: #e0e0e0;
+    text-shadow: 0 0 20px rgba(255,255,255,0.08), 0 4px 0 rgba(0,0,0,0.5);
+  }
+  .brand .bot {
+    display: block;
+    color: #ff2a22;
+    text-shadow:
+      0 0 40px rgba(255,40,30,0.55),
+      0 0 12px rgba(255,80,70,0.8),
+      0 4px 0 rgba(0,0,0,0.5);
+    margin-top: 6px;
+    font-size: 220px;
+  }
+  .tag {
+    margin-top: 56px;
+    font-size: 52px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    display: flex; align-items: center; gap: 18px;
+  }
+  .tag .lock { color: #e8dcdc; }
+  .tag .arrow { color: #ff6a61; font-size: 44px; }
+  .tag .unlock { color: #ff3b34; text-shadow: 0 0 22px rgba(255,40,30,0.6); }
+  .sub {
+    margin-top: 18px;
+    font-size: 40px; font-weight: 600;
+    letter-spacing: 0.04em;
+    color: #efe4e4;
+    text-shadow: 0 2px 0 rgba(0,0,0,0.4);
+  }
+</style>
+</head>
+<body>
+<div class="grid"></div>
+<main>
+  <div class="shield"><img src="scorpion-alpha.png" alt="Scorpion mascot"></div>
+  <div class="text">
+    <div class="brand">
+      <span class="top">SCORPIONS</span>
+      <span class="bot">CUDA</span>
+    </div>
+    <div class="tag">
+      <span class="lock">LOCKED</span>
+      <span class="arrow">&#9654;</span>
+      <span class="unlock">UNLOCKED</span>
+    </div>
+    <div class="sub">FOR TURING, AMPERE AND ADA GPUs</div>
+  </div>
+</main>
+</body>
+</html>

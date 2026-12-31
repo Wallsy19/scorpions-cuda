@@ -1,3 +1,5 @@
+![Scorpions CUDA: LOCKED to UNLOCKED, for Turing, Ampere and Ada GPUs](logo/banner.png)
+
 # Scorpions CUDA
 
 > [!CAUTION]
