@@ -48,7 +48,9 @@ That project is GPL-2.0-only and so is this one. Keep the credit.
 | Family mapping (TU10x / TU11x / GA102 / AD102) | **working** |
 | Read-only register sample | **working** |
 | Firmware asset-file presence checks | **working** |
-| Four safety gates (chip-id, BDF pin, arm file, countdown) | **working** |
+| Safety gates (chip-id, device-ID whitelist, BDF pin, per-stage arm files, countdown) | **working** |
+| Hash-verified assets (`\manifest.sha256`) | **working** |
+| Dry-run mode (`\dry-run.txt`), log to stick (`\scorpions-cuda.log`) | **working** |
 | **M1 — tx_detach (driver detach + exclusive claim)** | **ported, untested on hardware** |
 | **M2 — tx_fwsec (FWSEC ignition + WPR2 scrubber)** | **ported, untested on hardware** |
 | **M2 — tx_portal (Falcon IMEM/DMEM helpers)** | **ported, untested on hardware** |
@@ -63,7 +65,7 @@ post-fire paths are deferred: the TU11x four-gate verify branch, `flr_phase`,
 `probe_post_console`, and the `\tx-tolerate-spin.txt` opt-in. The main
 `booter_fire` + `verify_execution` path is complete without them.
 
-Because every write stage sits behind the four safety gates, nothing on your
+Because every write stage sits behind the safety gates, nothing on your
 card changes while the stick is disarmed. The fail-safe posture is about not
 stranding you and not touching your disks — see
 [Fail-safe design](#fail-safe-design).
@@ -138,7 +140,7 @@ Nothing is written.
 
 [`src/safety.zig`](src/safety.zig) prints the state of every gate — chip id,
 BDF pin, per-stage arm files — on every boot, even when nothing else is on the
-stick. See [The four safety gates](#the-four-safety-gates).
+stick. See [The safety gates](#the-safety-gates).
 
 ### 6. Check the firmware assets
 
@@ -255,9 +257,10 @@ The one disk-write exception is `\scorpions-cuda.log` on the boot volume:
 every boot overwrites that file with the latest run's console log. No other
 file on the stick is written.
 
-### The four safety gates
+### The safety gates
 
-They are checked in this order.
+They are checked in this order. Every gate holds the card by default; a
+write stage runs only when every gate above it has opened.
 
 **1. Chip-id sanity.** The `PMC_BOOT_0` register is read in the M1 sample,
 and its architecture field (bits 31:20) must be a known NVIDIA value —
@@ -266,11 +269,11 @@ A card that returns `0x00000000`, `0xffffffff` or the firmware's refusal
 sentinel `0xbadf5040` is not in a state to accept a write, and the
 transaction is held.
 
-**Device-ID whitelist.** After chip-id and before the BDF pin, the card's
-PCI vendor:device ID is checked against `\tx-tested-cards.txt` on the boot
-volume. The file is plain ASCII, one `VVVV:DDDD` entry per line (four hex
-digits each, case-insensitive). Blank lines and lines beginning with `#`
-are comments. A trailing comment after whitespace is allowed:
+**2. Device-ID whitelist.** The card's PCI vendor:device ID is checked
+against `\tx-tested-cards.txt` on the boot volume. The file is plain ASCII,
+one `VVVV:DDDD` entry per line (four hex digits each, case-insensitive).
+Blank lines and lines beginning with `#` are comments. A trailing comment
+after whitespace is allowed:
 
 ```
 # tested cards - add new VID:DID here after you've verified a safe run
@@ -291,7 +294,7 @@ opt-out is ignored when `\tx-tested-cards.txt` is present, so a damaged
 list cannot be skipped by leaving the marker in place. A present but
 unreadable list still gates.
 
-**2. BDF pin.** `\tx-select-bdf.txt`, if present, limits the transaction to
+**3. BDF pin.** `\tx-select-bdf.txt`, if present, limits the transaction to
 one exact PCI address. The first non-empty, non-`#` line is `SSSS:BB:DD.F`
 — segment, bus, device, function, all hex, nothing after it. Any card at any
 other address is skipped. If the file is present but that line does not
@@ -306,11 +309,23 @@ integrated setup.
 0000:01:00.0
 ```
 
-**3. Arm files.** Each write stage has its own marker on the boot volume.
-The file's *content* is never read — presence alone is the arm. Absence of
-a stage's file means that stage returns `.skipped` and the orchestrator
-stops before the next write. Absence of every marker is the default, so
-plugging in a stick without any arm file does nothing to your card.
+**4. Asset-file hashes.** `\manifest.sha256` on the boot volume lists
+SHA-256 hashes of each firmware asset file in `sha256sum` format
+(`<64 hex>  <path>` per line). Every stage hashes the bytes it loads and
+compares to the manifest; a mismatch, or a missing entry for a file the
+stage actually loaded, holds the card at this gate. A missing manifest
+also holds by default; to run without it, place `\skip-manifest.txt`
+(content ignored) on the stick. As with the whitelist, the opt-out is
+ignored when the manifest file is itself present, so a damaged manifest
+cannot be silently skipped. See
+[Manifest + hash verification](#manifest--hash-verification).
+
+**5. Per-stage arm files.** Each write stage has its own marker on the
+boot volume. The file's *content* is never read — presence alone is the
+arm. Absence of a stage's file means that stage returns `.skipped` and
+the orchestrator stops before the next write. Absence of every marker is
+the default, so plugging in a stick without any arm file does nothing to
+your card.
 
 | File | Enables |
 |---|---|
@@ -319,14 +334,38 @@ plugging in a stick without any arm file does nothing to your card.
 | `\arm-m2-portal.txt` | `tx_portal` (M2 portal helpers) |
 | `\arm-m3-booter.txt` | `tx_booter` (M3) |
 
-The legacy single file `\i_know_what_i_am_doing.txt`, if present, is treated
-as all four markers being present.
+The legacy single file `\i_know_what_i_am_doing.txt`, if present, is
+treated as all four markers being present. When an earlier stage runs
+but a later stage's arm file is absent, the orchestrator calls
+`tx_detach.restore_vga` before chainload so the card is not left
+claimed.
 
-**4. Countdown.** A 5-second any-key abort window, only once the first three
-have opened and at least one stage is armed. On firmware with no console
-input the gate is defensive and holds — a silent run cannot green-light a
-write. If no per-stage arm file and no legacy arm file is present, no
-countdown runs.
+**6. Countdown.** A 5-second any-key abort window, only once the gates
+above have opened and at least one stage is armed. On firmware with no
+console input the gate is defensive and holds — a silent run cannot
+green-light a write. If no per-stage arm file and no legacy arm file is
+present, no countdown runs.
+
+### Supplements (not gates)
+
+These change *what happens* once the gates have opened, not whether the
+stages run. They sit next to the gates, and each is opt-in on the stick.
+
+- **Dry-run.** `\dry-run.txt` on the boot volume intercepts every BAR0
+  and PCI config write at the lowest level and logs the planned write as
+  `DRY: would write ...` instead of touching the card. Polls that would
+  wait for a write effect short-circuit as success. Reads stay real, so
+  the stages' decision-making code runs against the live card state.
+  Dry-run is an **addition** to the gates, never a bypass: the arm file
+  is still required. This is the right first real-hardware boot for an
+  armed stick — zero GPU-state risk, full code path exercised.
+
+- **Log to stick.** On every boot the program mirrors each console line
+  into a 64 KiB buffer and writes it to `\scorpions-cuda.log` on the
+  boot volume at every exit point (chainload, stage failure, no-card
+  exit). The file is overwritten on each boot. This is the **only
+  write** the program makes to the stick and the simplest post-mortem
+  artefact when a real-hardware run goes sideways.
 
 ### Other invariants
 
