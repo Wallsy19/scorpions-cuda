@@ -402,6 +402,22 @@ stages run. They sit next to the gates, and each is opt-in on the stick.
   orchestration bugs on any PC (laptop, QEMU, build server) before a
   dry-run on the real card.
 
+- **Secondary Bus Reset fallback.** `\tx-sbr-on-fail.txt` on the boot
+  volume opts in to a one-shot PCIe Secondary Bus Reset on the GPU's
+  parent bridge, fired at the tail of a card's transaction when a stage
+  returned `.failed` and the GPU reads back as unresponsive on PCI
+  config. SBR toggles bit 6 of the bridge's Bridge Control Register
+  (config `0x3E`) around a 100 ms stall, waits 200 ms for link training,
+  and re-reads the GPU's vendor ID to log whether recovery worked. It is
+  a **fallback**, not a cure: when it succeeds you still reboot; when it
+  fails a cold power-cycle is still required. SBR resets every device on
+  the bridge's secondary bus segment, not only the GPU — on a discrete
+  GPU in its own PCIe root port that segment is normally the GPU alone,
+  but the segment's other devices (if any) are enumerated to the log
+  before the reset fires so the operator sees what signed up. SBR is
+  skipped in dry-run and in mock-GPU mode, and it is silent when the
+  opt-in file is absent (the default).
+
 - **Log to stick.** On every boot the program mirrors each console line
   into a 64 KiB buffer and writes it to `\scorpions-cuda.log` on the
   boot volume at every exit point (chainload, stage failure, no-card
@@ -414,6 +430,10 @@ stages run. They sit next to the gates, and each is opt-in on the stick.
 - **Fail closed.** Any step that cannot be completed with certainty is
   abandoned rather than half-done — an unmapped card, missing assets, or an
   unreadable volume all end in "no GPU writes".
+- **Stage-failure fallback (opt-in).** When `\tx-sbr-on-fail.txt` is
+  present and a stage returns `.failed` leaving the GPU unresponsive, a
+  Secondary Bus Reset on the parent PCIe bridge is attempted before
+  chain-to-OS; see the *Supplements (not gates)* entry.
 - **Never strand the user.** A failed `LoadImage` *or* `StartImage` falls
   through to the next candidate instead of ending the chain. If every pass
   fails, it says so plainly and leaves you at the firmware boot menu.

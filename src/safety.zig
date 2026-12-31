@@ -53,6 +53,7 @@ const dry_run = @import("dry_run.zig");
 const manifest = @import("manifest.zig");
 const cardlist = @import("cardlist.zig");
 const mock_gpu = @import("mock_gpu.zig");
+const sbr = @import("sbr.zig");
 
 // ---------------------------------------------------------------------------
 // 1. Arm files
@@ -284,6 +285,10 @@ pub fn reportState(gpu: pci.Gpu, boot0_sample: u32) Gate {
         console.printLine("SAFETY: dry-run.txt present - writes will be logged only, no GPU state will change");
         console.printLine("DRY: dry-run mode is active - no card writes will happen even if gates open");
     }
+
+    // --- SBR fallback (supplement; not a gate, does not change `held`) ------
+    // Silent when the opt-in file is absent.
+    sbr.report();
 
     // --- manifest (supplement printed before arm files; missing manifest
     //     with no opt-out holds so armed stages cannot load unchecked files)

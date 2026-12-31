@@ -37,6 +37,7 @@ const files = @import("files.zig");
 const manifest = @import("manifest.zig");
 const cardlist = @import("cardlist.zig");
 const mock_gpu = @import("mock_gpu.zig");
+const sbr = @import("sbr.zig");
 const tx_detach = @import("tx_detach.zig");
 const tx_fwsec = @import("tx_fwsec.zig");
 const tx_portal = @import("tx_portal.zig");
@@ -65,6 +66,10 @@ pub fn run(gpus: []const pci.Gpu) usize {
     // where findDisplays was bypassed in a future caller.
     mock_gpu.load();
     mock_gpu.seedRegisters();
+
+    // SBR fallback opt-in: resolve once, read by safety.reportState's status
+    // line and by sbr.attemptRecovery at the tail of each card's transaction.
+    sbr.load();
 
     var completed: usize = 0;
     for (gpus) |gpu| {
@@ -106,28 +111,52 @@ pub fn run(gpus: []const pci.Gpu) usize {
         // running. Any `.skipped` or `.failed` aborts the card's transaction
         // before the next write. A skip caused by a missing per-stage arm
         // file after an earlier `.ran` triggers rollback before chainload.
-        if (tx_detach.stage(gpu, arm.m1) != .ran) {
-            console.printLine("TX: tx_detach did not run - abandoning transaction, no further writes");
-            continue;
-        }
-        if (tx_fwsec.stage(gpu, arm.m2_fwsec, name) != .ran) {
-            if (!arm.m2_fwsec) rollbackPartialArm(gpu, true);
-            console.printLine("TX: tx_fwsec did not run - abandoning transaction, no further writes");
-            continue;
-        }
-        if (tx_portal.stage(gpu, arm.m2_portal, name) != .ran) {
-            if (!arm.m2_portal) rollbackPartialArm(gpu, true);
-            console.printLine("TX: tx_portal did not run - abandoning transaction, no further writes");
-            continue;
-        }
-        if (tx_booter.stage(gpu, arm.m3, name) != .ran) {
-            if (!arm.m3) rollbackPartialArm(gpu, true);
-            console.printLine("TX: tx_booter did not run - abandoning transaction, no further writes");
-            continue;
+        //
+        // `any_failed` records whether any stage returned `.failed` (as
+        // opposed to `.skipped`). The SBR fallback reads it at the tail of
+        // the per-card transaction: a `.failed` stage is the only shape of
+        // abort where the card may have been left in a hung state. A
+        // `.skipped` abort (missing arm file) never touched the card and
+        // needs no recovery.
+        var any_failed = false;
+        stages: {
+            const o_detach = tx_detach.stage(gpu, arm.m1);
+            if (o_detach == .failed) any_failed = true;
+            if (o_detach != .ran) {
+                console.printLine("TX: tx_detach did not run - abandoning transaction, no further writes");
+                break :stages;
+            }
+            const o_fwsec = tx_fwsec.stage(gpu, arm.m2_fwsec, name);
+            if (o_fwsec == .failed) any_failed = true;
+            if (o_fwsec != .ran) {
+                if (!arm.m2_fwsec) rollbackPartialArm(gpu, true);
+                console.printLine("TX: tx_fwsec did not run - abandoning transaction, no further writes");
+                break :stages;
+            }
+            const o_portal = tx_portal.stage(gpu, arm.m2_portal, name);
+            if (o_portal == .failed) any_failed = true;
+            if (o_portal != .ran) {
+                if (!arm.m2_portal) rollbackPartialArm(gpu, true);
+                console.printLine("TX: tx_portal did not run - abandoning transaction, no further writes");
+                break :stages;
+            }
+            const o_booter = tx_booter.stage(gpu, arm.m3, name);
+            if (o_booter == .failed) any_failed = true;
+            if (o_booter != .ran) {
+                if (!arm.m3) rollbackPartialArm(gpu, true);
+                console.printLine("TX: tx_booter did not run - abandoning transaction, no further writes");
+                break :stages;
+            }
+
+            console.printLine("TX: card unlock sequence completed");
+            completed += 1;
         }
 
-        console.printLine("TX: card unlock sequence completed");
-        completed += 1;
+        // SBR fallback: opt-in, and only fires when a stage actually failed
+        // AND the GPU reads as unresponsive. Guards are inside attemptRecovery
+        // and each produces a single log line; the orchestrator always
+        // continues to chain-to-OS whatever SBR decides.
+        sbr.attemptRecovery(&gpu, any_failed);
     }
     return completed;
 }
