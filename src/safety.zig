@@ -37,6 +37,11 @@
 //
 // \manifest.sha256 is likewise not a fifth gate. Its state is printed before
 // the arm-file lines. A missing manifest with no \skip-manifest.txt holds.
+//
+// \tx-tested-cards.txt is an additional gate between chip-id and BDF pin.
+// The discovered card's VID:DID must be listed, or write stages hold.
+// A missing list with no \skip-tested-cards.txt holds. Chip-id sanity
+// still runs; the two checks are complementary.
 
 const std = @import("std");
 const uefi = std.os.uefi;
@@ -46,6 +51,7 @@ const console = @import("console.zig");
 const reg = @import("reg.zig");
 const dry_run = @import("dry_run.zig");
 const manifest = @import("manifest.zig");
+const cardlist = @import("cardlist.zig");
 
 // ---------------------------------------------------------------------------
 // 1. Arm files
@@ -227,9 +233,10 @@ pub fn abortWindow(secs: usize) AbortReason {
 
 pub const Gate = enum { proceed, hold };
 
-/// Three-of-four gate pass. Prints the state of each gate on every call so
-/// the log always shows why a transaction did or did not fire; returns
-/// `.proceed` only if chip-id, BDF, and any_armed all pass.
+/// Gate pass before the countdown. Prints the state of each gate on every
+/// call so the log always shows why a transaction did or did not fire;
+/// returns `.proceed` only if chip-id, the device-ID whitelist, BDF, and
+/// any_armed all pass.
 pub fn reportState(gpu: pci.Gpu, boot0_sample: u32) Gate {
     var held = false;
 
@@ -238,6 +245,14 @@ pub fn reportState(gpu: pci.Gpu, boot0_sample: u32) Gate {
         console.printLine("SAFETY: PMC_BOOT_0 looks like a live NVIDIA chip id");
     } else {
         console.printLine("SAFETY: PMC_BOOT_0 does NOT look like a live NVIDIA chip id - hold");
+        held = true;
+    }
+
+    // --- DEVICE-ID WHITELIST (additional; chip-id stays as it is) -----------
+    // pci.Gpu stores device_id only. findDisplays already keeps NVIDIA
+    // vendor 0x10de cards, so that constant is the VID for this check.
+    cardlist.report(pci.nvidia, gpu.device_id);
+    if (cardlist.verify(pci.nvidia, gpu.device_id) == .fail) {
         held = true;
     }
 
@@ -383,3 +398,4 @@ test "parseBdf is strict" {
     // Exactly 16 hex digits must succeed (fills usize exactly on x86_64).
     try std.testing.expect(parseBdf("ffffffffffffffff:01:00.0") != null);
 }
+

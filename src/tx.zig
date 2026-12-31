@@ -35,6 +35,7 @@ const console = @import("console.zig");
 const dry_run = @import("dry_run.zig");
 const files = @import("files.zig");
 const manifest = @import("manifest.zig");
+const cardlist = @import("cardlist.zig");
 const tx_detach = @import("tx_detach.zig");
 const tx_fwsec = @import("tx_fwsec.zig");
 const tx_portal = @import("tx_portal.zig");
@@ -55,6 +56,7 @@ pub fn run(gpus: []const pci.Gpu) usize {
     // once, before any card is sampled, so every later gate and asset load
     // sees the same cached table.
     manifest.load(files.utf16("\\manifest.sha256"));
+    cardlist.load(files.utf16("\\tx-tested-cards.txt"));
 
     var completed: usize = 0;
     for (gpus) |gpu| {
@@ -121,3 +123,4 @@ pub fn run(gpus: []const pci.Gpu) usize {
     }
     return completed;
 }
+

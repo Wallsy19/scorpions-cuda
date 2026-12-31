@@ -266,6 +266,31 @@ A card that returns `0x00000000`, `0xffffffff` or the firmware's refusal
 sentinel `0xbadf5040` is not in a state to accept a write, and the
 transaction is held.
 
+**Device-ID whitelist.** After chip-id and before the BDF pin, the card's
+PCI vendor:device ID is checked against `\tx-tested-cards.txt` on the boot
+volume. The file is plain ASCII, one `VVVV:DDDD` entry per line (four hex
+digits each, case-insensitive). Blank lines and lines beginning with `#`
+are comments. A trailing comment after whitespace is allowed:
+
+```
+# tested cards - add new VID:DID here after you've verified a safe run
+10de:1f82    # RTX 2060 TU104 sample
+10de:1f06    # RTX 2070 TU106
+```
+
+A card whose VID:DID is not on the list is held; no write stage runs.
+This check is additional to chip-id sanity: a plausible `PMC_BOOT_0` is
+not enough if that specific card has not been opted in. Discovery keeps
+only NVIDIA vendor `10de`, so the live device ID is matched with that
+vendor. At most 64 entries are kept. Malformed lines are logged and
+ignored; the log never prints raw list text, only parsed hex.
+
+A missing `\tx-tested-cards.txt` holds by default. To run without a list,
+place `\skip-tested-cards.txt` on the stick (content ignored). That
+opt-out is ignored when `\tx-tested-cards.txt` is present, so a damaged
+list cannot be skipped by leaving the marker in place. A present but
+unreadable list still gates.
+
 **2. BDF pin.** `\tx-select-bdf.txt`, if present, limits the transaction to
 one exact PCI address. The first non-empty, non-`#` line is `SSSS:BB:DD.F`
 — segment, bus, device, function, all hex, nothing after it. Any card at any
@@ -346,16 +371,24 @@ countdown runs.
   chainload without a manifest. See
   [Manifest + hash verification](#manifest--hash-verification).
 
+- **Device-ID whitelist required for armed boots.** Once you create any
+  arm file, the stick must also carry `\tx-tested-cards.txt` listing the
+  card's `VVVV:DDDD`, or the explicit opt-out `\skip-tested-cards.txt`. A
+  missing list with no opt-out holds every stage arm. See
+  [Device-ID whitelist](#the-four-safety-gates).
+
 **Nothing on your card changes while every arm file is absent.** Chip-id,
-BDF pin, the per-stage arm files and the 5-second countdown all have to
-agree, and the assets have to be present. The three disarmed boots below
-exercise everything *except* the GPU writes, so you can verify the gates,
-the family mapping and the chainload behaviour on your own hardwarebefore you arm anything.
+the device-ID whitelist, BDF pin, the per-stage arm files and the 5-second
+countdown all have to agree, and the assets have to be present. The three
+disarmed boots below exercise everything *except* the GPU writes, so you
+can verify the gates, the family mapping and the chainload behaviour on
+your own hardware before you arm anything.
 
 1. **Disarmed sanity boot (no assets).** Copy `unlock.efi` to a USB stick
    as `\EFI\BOOT\BOOTX64.EFI`. Nothing else on the stick. Boot it. You
    should see: the M1 sample reading your card, then the safety lines —
    `PMC_BOOT_0 looks like a live NVIDIA chip id`,
+   `tx-tested-cards.txt absent - no opt-out marker, write stages will be held`,
    `BDF pin ... absent - no card filter`,
    `manifest.sha256 absent - no opt-out marker, all stage arms will be held`,
    `arm-m1-detach.txt absent - M1 will be skipped`,
@@ -374,18 +407,30 @@ the family mapping and the chainload behaviour on your own hardwarebefore you ar
    `does NOT match` on the others. If any card logs `unparseable`, fix the
    line — everything stays held until you do.
 
-3. **Assets-present dry run.** Place the family's firmware asset files in
+3. **Device-ID whitelist test.** Create `\tx-tested-cards.txt` on the stick
+   with your card's `VVVV:DDDD` (for example `10de:1f82`). Boot again
+   (still no arm files). Confirm the log says
+   `SAFETY: card 10de:.... is on tx-tested-cards.txt`. A card whose ID is
+   not in the file logs `is NOT on tx-tested-cards.txt - held`. If the
+   list is absent, the log says write stages will be held unless
+   `\skip-tested-cards.txt` is present. Add a new VID:DID only after you
+   have verified a safe run on that card, then copy the stick fresh.
+
+4. **Assets-present dry run.** Place the family's firmware asset files in
    the layout [Asset file contract](#asset-file-contract) describes.
    Also place `\manifest.sha256` (or `\skip-manifest.txt` if you are
-   deliberately skipping hash checks). Boot *without* any arm file. The
+   deliberately skipping hash checks) and `\tx-tested-cards.txt` (or
+   `\skip-tested-cards.txt` if you are deliberately skipping the card
+   whitelist). Boot *without* any arm file. The
    log should now show the asset check passing but every per-stage arm
    line `absent`. No countdown, no write. If you see the countdown line
    without any arm file present, stop and open an issue — that's a
    safety bug. If the log says `hash check failed` or
    `no manifest entry`, fix the manifest before arming anything.
 
-4. **M1 only — dry-run, then armed.** Armed boots require
-   `\manifest.sha256` or `\skip-manifest.txt`. Create `\arm-m1-detach.txt`
+5. **M1 only — dry-run, then armed.** Armed boots require
+   `\manifest.sha256` or `\skip-manifest.txt`, and
+   `\tx-tested-cards.txt` or `\skip-tested-cards.txt`. Create `\arm-m1-detach.txt`
    (any content, even empty). Also create `\dry-run.txt`. Boot. The countdown
    runs; the log should show `arm-m1-detach.txt present` and the other
    three stages `absent`. `tx_detach` runs with writes logged as
@@ -396,18 +441,18 @@ the family mapping and the chainload behaviour on your own hardwarebefore you ar
    card comes back with a working display. If the screen stays black,
    stop — do not add later arm files.
 
-5. **M1 + M2 fwsec — dry-run, then armed.** Keep `\arm-m1-detach.txt` and
+6. **M1 + M2 fwsec — dry-run, then armed.** Keep `\arm-m1-detach.txt` and
    add `\arm-m2-fwsec.txt`. Put `\dry-run.txt` back, boot, and confirm
    the dry-run log covers the FWSEC writes. Delete `\dry-run.txt`, boot
    armed, and verify the card still comes back clean before going further.
 
-6. **M1 + M2 + portal — dry-run, then armed.** Keep the M1 and M2 files
+7. **M1 + M2 + portal — dry-run, then armed.** Keep the M1 and M2 files
    and add `\arm-m2-portal.txt`. Repeat the dry-run boot, then the armed
    boot. `tx_portal` is a library helper and performs no writes of its
    own; the arm file still has to be present or the stage returns
    `.skipped` and later stages do not run.
 
-7. **M1 + M2 + portal + M3 — dry-run, then armed (first full sequence).**
+8. **M1 + M2 + portal + M3 — dry-run, then armed (first full sequence).**
    Keep the earlier files and add `\arm-m3-booter.txt`. Dry-run first.
    Then delete `\dry-run.txt` and boot. The 5-second countdown runs;
    **press any key to abort** if anything looks wrong in the state lines
@@ -563,5 +608,4 @@ GPL-2.0-only. Derived from
 [physicsdolphin/nv-uefi-unlocker](https://github.com/physicsdolphin/nv-uefi-unlocker)
 and the later Extra fps / nv-uefi work. See [CREDIT.md](CREDIT.md) and keep that
 credit, and the upstream credits named by that project, in every copy.
-===END===
-The remaining two stage files still need to be in the bundle. I’ll emit those complete sources with the hash check added at `readBootAsset`.
+
