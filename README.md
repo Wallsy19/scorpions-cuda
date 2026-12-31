@@ -1,5 +1,23 @@
 # Scorpions CUDA
 
+> [!CAUTION]
+> ### Do not build or use this program yet.
+>
+> This repository is public, but it is **not finished and not tested on real
+> hardware.** Do not build it. Do not run it. Do not put it on a stick. Wait
+> until I post the go-ahead here on this README.
+>
+> This class of program can do real harm if something is done wrong. It
+> touches the card's protected firmware side, and a mistake there could be
+> **permanent** — not something a restart clears. A bricked GPU does not
+> come back.
+>
+> **[Scorpion's Rebar](https://github.com/Wallsy19/scorpions-rebar) is a
+> separate program and is not affected by any of this.** It does not touch
+> any protected firmware, and the one thing it changes on the card (the BAR
+> window size) is forgotten when you restart. Rebar is safe to use; this is
+> not, yet.
+
 A UEFI pre-driver NVIDIA GPU unlocker, written in Zig, built to be chainloaded
 by [Scorpion's Rebar](https://github.com/Wallsy19/scorpions-rebar).
 
