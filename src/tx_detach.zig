@@ -14,6 +14,7 @@ const PciIo = @import("pci_io.zig").PciIo;
 const console = @import("console.zig");
 const files = @import("files.zig");
 const mock_gpu = @import("mock_gpu.zig");
+const dry_run = @import("dry_run.zig");
 
 const DevicePath = uefi.protocol.DevicePath;
 const GraphicsOutput = uefi.protocol.GraphicsOutput;
@@ -139,6 +140,14 @@ fn cfgRead32(io: *PciIo, offset: u32) ?u32 {
 }
 
 fn cfgWrite16(io: *PciIo, offset: u32, value: u16) bool {
+    // Dry-run intercept. These helpers bypass the Zig wrappers in pci_io.zig
+    // so the dry_run check inside cfgWrite16/cfgWriteN there does not apply;
+    // without this gate a dry-run on real hardware would still toggle the PCI
+    // command register during tx_detach.
+    if (dry_run.active) {
+        dry_run.logCfgWrite(offset, value);
+        return true;
+    }
     var v = value;
     return io.pci.write(io, .u16, offset, 1, &v) == .success;
 }
@@ -150,6 +159,14 @@ fn attributesGet(io: *PciIo) ?u64 {
 }
 
 fn attributesEnable(io: *PciIo, mask: u64) Status {
+    // Dry-run intercept. attributes() toggles PCI command-register bits
+    // (memory decode, bus master, VGA palette snoop). The bits are volatile
+    // and cleared on cold reboot, but dry-run must still log instead of
+    // writing them so the "no GPU state change" promise holds in full.
+    if (dry_run.active) {
+        dry_run.logAttributes("enable", mask);
+        return .success;
+    }
     return io.attributes(io, attr_enable, mask, null);
 }
 

@@ -50,3 +50,7 @@ pub fn logCfgWrite(offset: u32, value: u32) void {
 pub fn logPoll(offset: u32, expected: u32) void {
     printFmt("DRY: poll BAR0[0x{x}] expected 0x{x} (short-circuited)", .{ offset, expected });
 }
+
+pub fn logAttributes(op: []const u8, mask: u64) void {
+    printFmt("DRY: would set PciIo attributes {s} mask 0x{x}", .{ op, mask });
+}
