@@ -52,6 +52,7 @@ That project is GPL-2.0-only and so is this one. Keep the credit.
 | Hash-verified assets (`\manifest.sha256`) | **working** |
 | Dry-run mode (`\dry-run.txt`), log to stick (`\scorpions-cuda.log`) | **working** |
 | Mock-GPU mode (`\mock-gpu.txt`) — synthetic card for no-hardware shakedown | **working, QEMU-verified** |
+| Secondary Bus Reset fallback (`\tx-sbr-on-fail.txt`) — opt-in bridge reset if a stage fails and the GPU goes unresponsive | **working, untested on hardware** |
 | **M1 — tx_detach (driver detach + exclusive claim)** | **ported, untested on hardware** |
 | **M2 — tx_fwsec (FWSEC ignition + WPR2 scrubber)** | **ported, untested on hardware** |
 | **M2 — tx_portal (Falcon IMEM/DMEM helpers)** | **ported, untested on hardware** |
