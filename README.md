@@ -339,6 +339,13 @@ countdown runs.
   the stick on every boot (every exit point), overwriting the prior run's
   log. This is the ONLY write the program makes to the stick on any boot.
 
+- **Manifest required for armed boots.** Once you create any arm file, the
+  stick must also carry `\manifest.sha256` covering every asset the stages
+  load, or the explicit opt-out `\skip-manifest.txt`. A missing manifest
+  with no opt-out holds every stage arm. Disarmed sanity boots still
+  chainload without a manifest. See
+  [Manifest + hash verification](#manifest--hash-verification).
+
 **Nothing on your card changes while every arm file is absent.** Chip-id,
 BDF pin, the per-stage arm files and the 5-second countdown all have to
 agree, and the assets have to be present. The three disarmed boots below
@@ -350,6 +357,7 @@ the family mapping and the chainload behaviour on your own hardwarebefore you ar
    should see: the M1 sample reading your card, then the safety lines —
    `PMC_BOOT_0 looks like a live NVIDIA chip id`,
    `BDF pin ... absent - no card filter`,
+   `manifest.sha256 absent - no opt-out marker, all stage arms will be held`,
    `arm-m1-detach.txt absent - M1 will be skipped`,
    `arm-m2-fwsec.txt absent - M2 will be skipped`,
    `arm-m2-portal.txt absent - M2 portal helpers will be skipped`,
@@ -368,13 +376,17 @@ the family mapping and the chainload behaviour on your own hardwarebefore you ar
 
 3. **Assets-present dry run.** Place the family's firmware asset files in
    the layout [Asset file contract](#asset-file-contract) describes.
-   Boot *without* any arm file. The log should now show the asset check
-   passing but every per-stage arm line `absent`. No countdown, no
-   write. If you see the countdown line without any arm file present, stop
-   and open an issue — that's a safety bug.
+   Also place `\manifest.sha256` (or `\skip-manifest.txt` if you are
+   deliberately skipping hash checks). Boot *without* any arm file. The
+   log should now show the asset check passing but every per-stage arm
+   line `absent`. No countdown, no write. If you see the countdown line
+   without any arm file present, stop and open an issue — that's a
+   safety bug. If the log says `hash check failed` or
+   `no manifest entry`, fix the manifest before arming anything.
 
-4. **M1 only — dry-run, then armed.** Create `\arm-m1-detach.txt` (any
-   content, even empty). Also create `\dry-run.txt`. Boot. The countdown
+4. **M1 only — dry-run, then armed.** Armed boots require
+   `\manifest.sha256` or `\skip-manifest.txt`. Create `\arm-m1-detach.txt`
+   (any content, even empty). Also create `\dry-run.txt`. Boot. The countdown
    runs; the log should show `arm-m1-detach.txt present` and the other
    three stages `absent`. `tx_detach` runs with writes logged as
    `DRY: would write ...`; `tx_fwsec` returns `.skipped`; the orchestrator
@@ -453,6 +465,38 @@ The last two carry die-keyed TU10x material and are refused on any other family.
 Optional: `scrubber_ad10x.bin` for the AD10x FWSEC scrub. Only some AD10x boards
 need it, it is opened on demand, and its absence is reported but never fatal.
 
+### Manifest + hash verification
+
+Before any firmware asset is loaded, its SHA-256 is checked against
+`\manifest.sha256` on the boot volume. The file is plain ASCII in
+`sha256sum` text-mode format, one entry per line:
+
+```
+<64 hex chars><two spaces></path>
+```
+
+CRLF, blank lines, and lines starting with `#` are accepted. Paths must
+begin with `/` or `\` and are compared case-insensitively. Example:
+
+```
+# family TU10x
+0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  /fwimage_tu10x.bin
+fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210  /gsp_boot_tu10x.bin
+```
+
+Generate it from the stick root with `sha256sum` in text mode (not `-b`).
+A manifest entry for a file that is not on the stick is ignored. A file
+that is loaded but has no manifest entry, or whose bytes do not match,
+holds the card at the assets gate: no write stage runs.
+
+A missing `\manifest.sha256` holds by default. To run without a manifest,
+place `\skip-manifest.txt` on the stick (content ignored). That opt-out
+is ignored when `\manifest.sha256` is present, so a damaged manifest
+cannot be skipped by leaving the marker in place.
+
+The log never prints asset bytes — only hashes and paths. Armed boots
+require `\manifest.sha256` or the explicit `\skip-manifest.txt` marker.
+
 ---
 
 ## Build
@@ -519,3 +563,5 @@ GPL-2.0-only. Derived from
 [physicsdolphin/nv-uefi-unlocker](https://github.com/physicsdolphin/nv-uefi-unlocker)
 and the later Extra fps / nv-uefi work. See [CREDIT.md](CREDIT.md) and keep that
 credit, and the upstream credits named by that project, in every copy.
+===END===
+The remaining two stage files still need to be in the bundle. I’ll emit those complete sources with the hash check added at `readBootAsset`.

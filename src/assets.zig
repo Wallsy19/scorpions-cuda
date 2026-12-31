@@ -8,6 +8,7 @@ const std = @import("std");
 const files = @import("files.zig");
 const console = @import("console.zig");
 const family = @import("family.zig");
+const manifest = @import("manifest.zig");
 
 const File = std.os.uefi.protocol.File;
 
@@ -24,6 +25,11 @@ const bundle = [_][]const u8{
     "fwimage_",
     "fwsignature_",
 };
+
+/// BSS scratch for the early hash pass. Matches the largest stage asset cap
+/// so a file the stages could load can also be hashed in full. A larger file
+/// fails closed rather than hashing a truncated prefix.
+var hash_buf: [256 * 1024]u8 = undefined;
 
 pub fn present(family_name: []const u8) bool {
     const root = files.bootRoot() orelse {
@@ -66,6 +72,7 @@ pub fn present(family_name: []const u8) bool {
         }
     }
     if (!missing) {
+        if (!verifyFamilyHashes(root, family_name)) return false;
         console.print("ASSETS: family ");
         console.print(family_name);
         console.printLine(" files are on the boot volume");
@@ -101,6 +108,70 @@ fn hasExact(root: *File, family_name: []const u8, prefix: []const u8, suffix: []
     var wide: [65]u16 = undefined;
     const n = asciiToUtf16(&wide, text);
     return files.existsOn(root, wide[0..n :0]);
+}
+
+fn verifyFamilyHashes(root: *File, family_name: []const u8) bool {
+    var ok = true;
+    for (bundle) |prefix| {
+        if (!verifyFamilyFile(root, prefix, family_name, ".bin")) ok = false;
+    }
+    if (family.isTuring(family_name)) {
+        if (!verifyFamilyFile(root, "sec2_bl_", family_name, ".bin")) ok = false;
+    }
+    if (hasExact(root, family_name, "v67-", "-four-plm.bin")) {
+        if (!verifyExact(root, family_name, "v67-", "-four-plm.bin")) ok = false;
+    }
+    if (std.mem.eql(u8, family_name, "tu10x")) {
+        if (files.existsOn(root, files.utf16("\\v67-direct-ss.bin"))) {
+            if (!verifyWide(files.utf16("\\v67-direct-ss.bin"), "\\v67-direct-ss.bin")) ok = false;
+        }
+        if (files.existsOn(root, files.utf16("\\v67-cmp40hx-gen3.bin"))) {
+            if (!verifyWide(files.utf16("\\v67-cmp40hx-gen3.bin"), "\\v67-cmp40hx-gen3.bin")) ok = false;
+        }
+    }
+    if (std.mem.eql(u8, family_name, "ad102") and files.existsOn(root, files.utf16("\\scrubber_ad10x.bin"))) {
+        if (!verifyWide(files.utf16("\\scrubber_ad10x.bin"), "\\scrubber_ad10x.bin")) ok = false;
+    }
+    return ok;
+}
+
+fn verifyFamilyFile(root: *File, prefix: []const u8, family_name: []const u8, suffix: []const u8) bool {
+    var name: [64]u8 = undefined;
+    const text = std.fmt.bufPrint(&name, "\\{s}{s}{s}", .{ prefix, family_name, suffix }) catch return false;
+    var wide: [65]u16 = undefined;
+    const n = asciiToUtf16(&wide, text);
+    _ = root;
+    return verifyWide(wide[0..n :0], text);
+}
+
+fn verifyExact(root: *File, family_name: []const u8, prefix: []const u8, suffix: []const u8) bool {
+    var name: [64]u8 = undefined;
+    const text = std.fmt.bufPrint(&name, "\\{s}{s}{s}", .{ prefix, family_name, suffix }) catch return false;
+    var wide: [65]u16 = undefined;
+    const n = asciiToUtf16(&wide, text);
+    _ = root;
+    return verifyWide(wide[0..n :0], text);
+}
+
+fn verifyWide(path: [*:0]const u16, display: []const u8) bool {
+    // Opt-out: hash checks are disabled, so a read is not required here.
+    // verifyBytes still runs so the skip verdict is the single source of truth.
+    if (manifest.optOutActive()) {
+        return manifest.verifyBytes(path, "") != .fail;
+    }
+    const bytes = files.readBootAll(path, &hash_buf) orelse {
+        console.print("SAFETY: hash check failed for ");
+        console.printLine(display);
+        return false;
+    };
+    switch (manifest.verifyBytes(path, bytes)) {
+        .ok, .skip => return true,
+        .fail => {
+            console.print("SAFETY: hash check failed for ");
+            console.printLine(display);
+            return false;
+        },
+    }
 }
 
 fn asciiToUtf16(out: *[65]u16, text: []const u8) usize {

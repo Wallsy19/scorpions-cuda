@@ -33,6 +33,8 @@ const sample = @import("sample.zig");
 const safety = @import("safety.zig");
 const console = @import("console.zig");
 const dry_run = @import("dry_run.zig");
+const files = @import("files.zig");
+const manifest = @import("manifest.zig");
 const tx_detach = @import("tx_detach.zig");
 const tx_fwsec = @import("tx_fwsec.zig");
 const tx_portal = @import("tx_portal.zig");
@@ -49,6 +51,11 @@ fn rollbackPartialArm(gpu: pci.Gpu, detach_ran: bool) void {
 }
 
 pub fn run(gpus: []const pci.Gpu) usize {
+    // Console is already up (main printed the banner). Parse the manifest
+    // once, before any card is sampled, so every later gate and asset load
+    // sees the same cached table.
+    manifest.load(files.utf16("\\manifest.sha256"));
+
     var completed: usize = 0;
     for (gpus) |gpu| {
         // One flush per card, including every `continue` (skip, hold, and

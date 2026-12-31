@@ -51,6 +51,31 @@ pub fn readBoot(path: [*:0]const u16, buf: []u8) ?[]u8 {
     return buf[0..total];
 }
 
+/// Read an entire boot-volume file into `buf`. Returns the filled slice, or
+/// null if the file is absent, unreadable, or larger than `buf`. Unlike
+/// `readBoot`, a file that would not fit is a failure: the caller must never
+/// hash or parse a truncated prefix.
+pub fn readBootAll(path: [*:0]const u16, buf: []u8) ?[]u8 {
+    const root = bootRoot() orelse return null;
+    defer root.close() catch {};
+    const f = root.open(path, .read, .{}) catch return null;
+    defer f.close() catch {};
+    var info_buf: [1024]u8 align(8) = undefined;
+    const info = f.getInfo(.file, &info_buf) catch return null;
+    if (info.file_size > buf.len) return null;
+    const want: usize = @intCast(info.file_size);
+    var total: usize = 0;
+    while (total < want) {
+        const n = f.read(buf[total..want]) catch return null;
+        if (n == 0) return null;
+        total += n;
+    }
+    var extra: [1]u8 = undefined;
+    const more = f.read(&extra) catch return null;
+    if (more != 0) return null;
+    return buf[0..want];
+}
+
 /// Open `path` on the boot volume for write, creating it if needed, and
 /// leave the file empty. Any prior file is deleted first so the create is
 /// always a fresh, truncated file — more reliable here than GetInfo/SetInfo

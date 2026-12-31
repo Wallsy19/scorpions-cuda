@@ -17,6 +17,7 @@ const console = @import("console.zig");
 const files = @import("files.zig");
 const family = @import("family.zig");
 const tx_core = @import("tx_core.zig");
+const manifest = @import("manifest.zig");
 const tx_detach = @import("tx_detach.zig");
 
 const TxError = tx_core.TxError;
@@ -186,7 +187,14 @@ fn readBootAsset(path: [*:0]const u16, buf: []u8) AssetRead {
         if (n == 0) return .failed;
         total += n;
     }
-    return .{ .ok = buf[0..want] };
+    const slice = buf[0..want];
+    switch (manifest.verifyBytes(path, slice)) {
+        .ok, .skip => return .{ .ok = slice },
+        .fail => {
+            logLine("asset hash check failed - refusing to load");
+            return .failed;
+        },
+    }
 }
 
 fn bootFileSize(path: [*:0]const u16) ?u64 {

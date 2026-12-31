@@ -34,6 +34,9 @@
 //
 // \dry-run.txt is not a fifth gate. When present it is reported before the
 // arm-file lines; an arm file is still required.
+//
+// \manifest.sha256 is likewise not a fifth gate. Its state is printed before
+// the arm-file lines. A missing manifest with no \skip-manifest.txt holds.
 
 const std = @import("std");
 const uefi = std.os.uefi;
@@ -42,6 +45,7 @@ const files = @import("files.zig");
 const console = @import("console.zig");
 const reg = @import("reg.zig");
 const dry_run = @import("dry_run.zig");
+const manifest = @import("manifest.zig");
 
 // ---------------------------------------------------------------------------
 // 1. Arm files
@@ -259,6 +263,20 @@ pub fn reportState(gpu: pci.Gpu, boot0_sample: u32) Gate {
         console.printLine("SAFETY: dry-run.txt present - writes will be logged only, no GPU state will change");
         console.printLine("DRY: dry-run mode is active - no card writes will happen even if gates open");
     }
+
+    // --- manifest (supplement printed before arm files; missing manifest
+    //     with no opt-out holds so armed stages cannot load unchecked files)
+    if (manifest.filePresent()) {
+        var man_buf: [96]u8 = undefined;
+        const man_line = std.fmt.bufPrint(&man_buf, "SAFETY: manifest.sha256 present - {d} entries, ready for hash checks", .{manifest.entryCount()}) catch "SAFETY: manifest.sha256 present - ready for hash checks";
+        console.printLine(man_line);
+    } else if (manifest.optOutActive()) {
+        console.printLine("SAFETY: manifest.sha256 absent - opt-out marker \\skip-manifest.txt present, hash checks disabled");
+    } else {
+        console.printLine("SAFETY: manifest.sha256 absent - no opt-out marker, all stage arms will be held");
+        held = true;
+    }
+    manifest.report();
 
     // --- 3. ARM FILES -------------------------------------------------------
     const legacy = files.existsOnBoot(files.utf16("\\i_know_what_i_am_doing.txt"));
