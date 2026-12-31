@@ -25,3 +25,10 @@
 # Helper prompts, scripts and their output stay local.
 *grok*
 /tools/drafts/
+
+# Grok feature prompts, runners, and split-bundle helper stay local.
+/tools/grok-feature*-prompt.txt
+/tools/grok-port*-prompt.txt
+/tools/run-grok-*.ps1
+/tools/run-grok-*.cmd
+/tools/split-feature-bundle.py

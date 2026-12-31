@@ -27,6 +27,7 @@ const assets = @import("assets.zig");
 const sample = @import("sample.zig");
 const safety = @import("safety.zig");
 const console = @import("console.zig");
+const dry_run = @import("dry_run.zig");
 const tx_detach = @import("tx_detach.zig");
 const tx_fwsec = @import("tx_fwsec.zig");
 const tx_portal = @import("tx_portal.zig");
@@ -53,6 +54,8 @@ pub fn run(gpus: []const pci.Gpu) usize {
         // line and 5 s wait are never printed on a run that could never
         // touch the card. Fail-closed is unchanged in every branch.
         const gate3 = safety.reportState(gpu, m1.boot0 orelse 0);
+
+        dry_run.active = dry_run.requested();
 
         if (!assets.present(name)) {
             console.printLine("TX: card not touched, family files absent, no GPU writes");

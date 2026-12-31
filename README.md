@@ -344,7 +344,14 @@ and the chainload behaviour on your own hardware before you arm anything.
    write. If you see the countdown line without the arm file present, stop
    and open an issue — that's a safety bug.
 
-4. **Armed run (first real-hardware test — the card is now at risk).**
+4. **Armed dry-run (`\dry-run.txt`).** Keep the arm file and assets, and
+   also create `\dry-run.txt` (any content, even empty). The write stages
+   still run, but every BAR0 and PCI config write is logged as
+   `DRY: would write ...` and the GPU is not mutated. Dry-run does not
+   replace the arm file. Delete `\dry-run.txt` only when you intend a
+   real armed run.
+
+5. **Armed run (first real-hardware test — the card is now at risk).**
    Create `\i_know_what_i_am_doing.txt` on the stick (any content, even
    empty). Boot. The 5-second countdown runs; **press any key to abort**
    if anything looks wrong in the state lines you saw on the three

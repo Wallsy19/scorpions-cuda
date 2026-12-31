@@ -24,6 +24,9 @@
 //                 Content is not read: presence alone is the arm.
 //   4. COUNTDOWN  5-second any-key abort window, only after the above pass.
 //                 A missing console is treated as abort, not green-light.
+//
+// \dry-run.txt is not a fifth gate. When present it is reported before the
+// arm-file line; the arm file is still required.
 
 const std = @import("std");
 const uefi = std.os.uefi;
@@ -31,6 +34,7 @@ const pci = @import("pci.zig");
 const files = @import("files.zig");
 const console = @import("console.zig");
 const reg = @import("reg.zig");
+const dry_run = @import("dry_run.zig");
 
 // ---------------------------------------------------------------------------
 // 1. Arm file
@@ -226,6 +230,12 @@ pub fn reportState(gpu: pci.Gpu, boot0_sample: u32) Gate {
                 held = true;
             }
         },
+    }
+
+    // --- dry-run (supplement; not a gate, does not change `held`) -----------
+    if (dry_run.requested()) {
+        console.printLine("SAFETY: dry-run.txt present - writes will be logged only, no GPU state will change");
+        console.printLine("DRY: dry-run mode is active - no card writes will happen even if gates open");
     }
 
     // --- 3. ARM FILE --------------------------------------------------------

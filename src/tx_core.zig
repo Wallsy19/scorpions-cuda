@@ -18,9 +18,11 @@
 // the poison value to the caller, so a register where the top half is a
 // legitimate data pattern can still be read.
 
-const uefi = @import("std").os.uefi;
+const std = @import("std");
+const uefi = std.os.uefi;
 const pci = @import("pci.zig");
 const PciIo = @import("pci_io.zig").PciIo;
+const dry_run = @import("dry_run.zig");
 
 pub const TxError = error{
     EIO,
@@ -79,7 +81,13 @@ pub const TxGpu = struct {
     /// a call here or through a helper that calls here. If this ever lands
     /// on a card where the caller did not pass every safety gate, that is
     /// a defect in the caller: this function does no checks of its own.
+    /// Dry-run intercepts here: the planned write is logged and the card is
+    /// not touched.
     pub fn write32(self: TxGpu, off: u32, value: u32) void {
+        if (dry_run.active) {
+            dry_run.logBarWrite(self.bar, @as(u64, off), value);
+            return;
+        }
         _ = self.pci.barWrite32(self.bar, @as(u64, off), value);
     }
 
@@ -87,6 +95,8 @@ pub const TxGpu = struct {
     /// microseconds. `timeout_is_failure = false` is the HW-bug-3419321
     /// path: a timeout there is tolerated (reported as a distinct error
     /// so callers can accept it) and the caller decides what to do.
+    /// In dry-run the write that would have satisfied this poll did not
+    /// happen, so the wait is skipped and success is returned immediately.
     pub fn pollUs(
         self: TxGpu,
         off: u32,
@@ -95,6 +105,10 @@ pub const TxGpu = struct {
         budget_us: u32,
         timeout_is_failure: bool,
     ) TxError!void {
+        if (dry_run.active) {
+            dry_run.logPoll(off, expect);
+            return;
+        }
         const bs = uefi.system_table.boot_services orelse return TxError.EIO;
         const max_iters = budget_us / POLL_STEP_US + 1;
         var i: u32 = 0;
