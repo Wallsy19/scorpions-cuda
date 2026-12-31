@@ -157,15 +157,17 @@ Nothing is written.
 ### 5. Report the safety gates
 
 [`src/safety.zig`](src/safety.zig) prints the state of every gate — chip id,
-BDF pin, per-stage arm files — on every boot, even when nothing else is on the
-stick. See [The safety gates](#the-safety-gates).
+device-ID whitelist, BDF pin, manifest hash gate, per-stage arm files — on
+every boot, even when nothing else is on the stick. See
+[The safety gates](#the-safety-gates).
 
 ### 6. Check the firmware assets
 
 [`src/assets.zig`](src/assets.zig) verifies the family's files are present on
-the boot volume before stage 7 runs its countdown. The three state gates
-above are reported first, so a bare stick still logs what the guardrails
-saw. See [Asset file contract](#asset-file-contract).
+the boot volume and hashes each against `\manifest.sha256` before the
+countdown gate runs. The earlier gate state lines are reported first, so a
+bare stick still logs what the guardrails saw. See
+[Asset file contract](#asset-file-contract).
 
 ### 7. The transaction — ported from upstream, not tested on hardware
 
@@ -259,17 +261,18 @@ is usually this very program.
 
 ## Fail-safe design
 
-The program never writes to your GPU, never writes to your ESP, and never
-touches NVRAM `BootOrder` or any `Boot####` entry — it only *reads* those. Its
-one variable write is the chain-depth counter described below: volatile,
+The program never writes to your GPU except through the gated write stages
+below, writes nothing to your system disk, and never touches NVRAM
+`BootOrder` or any `Boot####` entry — it only *reads* those. Its one
+variable write is the chain-depth counter described below: volatile,
 boot-service-only, under its own private GUID, gone on reboot. Beyond that,
-every write stage passes through four independent gates in
-[`src/safety.zig`](src/safety.zig). All four must open; any one holds. On
-every boot where an NVIDIA display adapter is found, the first three
-(chip-id, BDF, arm files) print their state before anything else is tried;
-the fourth (the countdown) only fires once the first three have opened
-and the family's asset files are present, so the "write stage begins"
-line never appears on a run that could not have touched the card.
+every write stage passes through the gates in
+[`src/safety.zig`](src/safety.zig). Every gate must open; any one holds.
+On every boot where an NVIDIA display adapter is found, the state of each
+gate is printed before anything else is tried; the countdown only fires
+once every earlier gate has opened, at least one stage is armed, and the
+family's asset files are present and hash-verified, so the "write stage
+begins" line never appears on a run that could not have touched the card.
 
 The one disk-write exception is `\scorpions-cuda.log` on the boot volume:
 every boot overwrites that file with the latest run's console log. No other
