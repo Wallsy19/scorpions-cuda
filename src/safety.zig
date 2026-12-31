@@ -20,13 +20,20 @@
 //   2. BDF PIN    \tx-select-bdf.txt, if present, restricts the transaction
 //                 to one PCI address. A present-but-malformed file HOLDS -
 //                 a typo must never widen the filter.
-//   3. ARM FILE   \i_know_what_i_am_doing.txt must exist on the boot volume.
-//                 Content is not read: presence alone is the arm.
-//   4. COUNTDOWN  5-second any-key abort window, only after the above pass.
-//                 A missing console is treated as abort, not green-light.
+//   3. ARM FILES  Per-stage markers on the boot volume:
+//                   \arm-m1-detach.txt   tx_detach
+//                   \arm-m2-fwsec.txt    tx_fwsec
+//                   \arm-m2-portal.txt   tx_portal
+//                   \arm-m3-booter.txt   tx_booter
+//                 Content is not read: presence alone is the arm. The legacy
+//                 \i_know_what_i_am_doing.txt, if present, counts as all four.
+//                 any_armed is true when at least one stage is armed.
+//   4. COUNTDOWN  5-second any-key abort window, only after the above pass
+//                 and only when any_armed. A missing console is treated as
+//                 abort, not green-light.
 //
 // \dry-run.txt is not a fifth gate. When present it is reported before the
-// arm-file line; the arm file is still required.
+// arm-file lines; an arm file is still required.
 
 const std = @import("std");
 const uefi = std.os.uefi;
@@ -37,19 +44,34 @@ const reg = @import("reg.zig");
 const dry_run = @import("dry_run.zig");
 
 // ---------------------------------------------------------------------------
-// 1. Arm file
+// 1. Arm files
 // ---------------------------------------------------------------------------
 
-pub const Arm = enum { armed, disarmed };
+/// Per-stage arm bits. Each field is true when that stage's own marker is
+/// present, or when the legacy all-stages file is present.
+pub const ArmState = struct {
+    m1: bool,
+    m2_fwsec: bool,
+    m2_portal: bool,
+    m3: bool,
+};
 
-/// Reads \i_know_what_i_am_doing.txt from the boot volume. The file's CONTENT
-/// is not consulted: its presence alone is the arm. Absence is the default,
-/// so a stick without the file never writes - "just plug it in" is safe.
-pub fn armState() Arm {
-    if (files.existsOnBoot(files.utf16("\\i_know_what_i_am_doing.txt"))) {
-        return .armed;
-    }
-    return .disarmed;
+fn anyArmed(arm: ArmState) bool {
+    return arm.m1 or arm.m2_fwsec or arm.m2_portal or arm.m3;
+}
+
+/// Reads the per-stage arm files and the legacy all-stages file from the
+/// boot volume. File CONTENT is not consulted: presence alone is the arm.
+/// Absence of every marker is the default, so a stick without any arm file
+/// never writes - "just plug it in" is safe.
+pub fn armState() ArmState {
+    const legacy = files.existsOnBoot(files.utf16("\\i_know_what_i_am_doing.txt"));
+    return .{
+        .m1 = legacy or files.existsOnBoot(files.utf16("\\arm-m1-detach.txt")),
+        .m2_fwsec = legacy or files.existsOnBoot(files.utf16("\\arm-m2-fwsec.txt")),
+        .m2_portal = legacy or files.existsOnBoot(files.utf16("\\arm-m2-portal.txt")),
+        .m3 = legacy or files.existsOnBoot(files.utf16("\\arm-m3-booter.txt")),
+    };
 }
 
 // ---------------------------------------------------------------------------
@@ -203,7 +225,7 @@ pub const Gate = enum { proceed, hold };
 
 /// Three-of-four gate pass. Prints the state of each gate on every call so
 /// the log always shows why a transaction did or did not fire; returns
-/// `.proceed` only if chip-id, BDF, and arm all pass.
+/// `.proceed` only if chip-id, BDF, and any_armed all pass.
 pub fn reportState(gpu: pci.Gpu, boot0_sample: u32) Gate {
     var held = false;
 
@@ -238,13 +260,44 @@ pub fn reportState(gpu: pci.Gpu, boot0_sample: u32) Gate {
         console.printLine("DRY: dry-run mode is active - no card writes will happen even if gates open");
     }
 
-    // --- 3. ARM FILE --------------------------------------------------------
-    switch (armState()) {
-        .armed => console.printLine("SAFETY: arm file \\i_know_what_i_am_doing.txt present"),
-        .disarmed => {
-            console.printLine("SAFETY: arm file \\i_know_what_i_am_doing.txt absent - no GPU writes");
-            held = true;
-        },
+    // --- 3. ARM FILES -------------------------------------------------------
+    const legacy = files.existsOnBoot(files.utf16("\\i_know_what_i_am_doing.txt"));
+    if (legacy) {
+        console.printLine("SAFETY: arm file \\i_know_what_i_am_doing.txt present");
+    }
+    const arm = armState();
+    if (arm.m1) {
+        console.printLine("SAFETY: arm-m1-detach.txt present");
+    } else {
+        console.printLine("SAFETY: arm-m1-detach.txt absent - M1 will be skipped");
+    }
+    if (arm.m2_fwsec) {
+        console.printLine("SAFETY: arm-m2-fwsec.txt present");
+    } else {
+        console.printLine("SAFETY: arm-m2-fwsec.txt absent - M2 will be skipped");
+    }
+    if (arm.m2_portal) {
+        console.printLine("SAFETY: arm-m2-portal.txt present");
+    } else {
+        console.printLine("SAFETY: arm-m2-portal.txt absent - M2 portal helpers will be skipped");
+    }
+    if (arm.m3) {
+        console.printLine("SAFETY: arm-m3-booter.txt present");
+    } else {
+        console.printLine("SAFETY: arm-m3-booter.txt absent - M3 will be skipped");
+    }
+    var summary_buf: [96]u8 = undefined;
+    const summary = std.fmt.bufPrint(&summary_buf, "SAFETY: arm summary - M1:{s} M2:{s} M2p:{s} M3:{s}", .{
+        if (arm.m1) "present" else "absent",
+        if (arm.m2_fwsec) "present" else "absent",
+        if (arm.m2_portal) "present" else "absent",
+        if (arm.m3) "present" else "absent",
+    }) catch "SAFETY: arm summary - truncated";
+    console.printLine(summary);
+
+    const any_armed = anyArmed(arm);
+    if (!any_armed) {
+        held = true;
     }
 
     return if (held) .hold else .proceed;

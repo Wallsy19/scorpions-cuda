@@ -20,6 +20,11 @@
 // outcome other than `ran` aborts the chain before the next write. This
 // implements the fail-closed rule: a partial CUDA cores sequence is never
 // run against a card.
+//
+// Per-stage arm files gate each call. When a later stage is skipped because
+// its arm file is absent after an earlier stage returned `.ran`, rollback
+// runs in reverse order before this function returns (and therefore before
+// chainload). Today only tx_detach has a restore (`restore_vga`).
 
 const pci = @import("pci.zig");
 const family = @import("family.zig");
@@ -32,6 +37,16 @@ const tx_detach = @import("tx_detach.zig");
 const tx_fwsec = @import("tx_fwsec.zig");
 const tx_portal = @import("tx_portal.zig");
 const tx_booter = @import("tx_booter.zig");
+
+/// Undo a successful tx_detach when a later stage is skipped for missing
+/// arm. tx_fwsec and tx_booter have no restore in this tree; tx_portal is
+/// library-only and changes nothing.
+fn rollbackPartialArm(gpu: pci.Gpu, detach_ran: bool) void {
+    if (!detach_ran) return;
+    console.printLine("TX: partial arm detected - restoring GOP after tx_detach ran");
+    const claim = tx_detach.last_claim orelse return;
+    tx_detach.restore_vga(gpu.pci, claim.initial_attrs);
+}
 
 pub fn run(gpus: []const pci.Gpu) usize {
     var completed: usize = 0;
@@ -54,6 +69,7 @@ pub fn run(gpus: []const pci.Gpu) usize {
         // line and 5 s wait are never printed on a run that could never
         // touch the card. Fail-closed is unchanged in every branch.
         const gate3 = safety.reportState(gpu, m1.boot0 orelse 0);
+        const arm = safety.armState();
 
         dry_run.active = dry_run.requested();
 
@@ -66,20 +82,24 @@ pub fn run(gpus: []const pci.Gpu) usize {
 
         // M2/M3: the write stages, each gated on the previous one actually
         // running. Any `.skipped` or `.failed` aborts the card's transaction
-        // before the next write.
-        if (tx_detach.stage(gpu) != .ran) {
+        // before the next write. A skip caused by a missing per-stage arm
+        // file after an earlier `.ran` triggers rollback before chainload.
+        if (tx_detach.stage(gpu, arm.m1) != .ran) {
             console.printLine("TX: tx_detach did not run - abandoning transaction, no further writes");
             continue;
         }
-        if (tx_fwsec.stage(gpu, name) != .ran) {
+        if (tx_fwsec.stage(gpu, arm.m2_fwsec, name) != .ran) {
+            if (!arm.m2_fwsec) rollbackPartialArm(gpu, true);
             console.printLine("TX: tx_fwsec did not run - abandoning transaction, no further writes");
             continue;
         }
-        if (tx_portal.stage(gpu, name) != .ran) {
+        if (tx_portal.stage(gpu, arm.m2_portal, name) != .ran) {
+            if (!arm.m2_portal) rollbackPartialArm(gpu, true);
             console.printLine("TX: tx_portal did not run - abandoning transaction, no further writes");
             continue;
         }
-        if (tx_booter.stage(gpu, name) != .ran) {
+        if (tx_booter.stage(gpu, arm.m3, name) != .ran) {
+            if (!arm.m3) rollbackPartialArm(gpu, true);
             console.printLine("TX: tx_booter did not run - abandoning transaction, no further writes");
             continue;
         }

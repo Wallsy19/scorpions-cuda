@@ -597,7 +597,8 @@ pub fn restore_vga(io: *PciIo, initial_attrs: ?u64) void {
     }
 }
 
-pub fn stage(gpu: pci.Gpu) Outcome {
+pub fn stage(gpu: pci.Gpu, armed: bool) Outcome {
+    if (!armed) return .skipped;
     last_claim = null;
     last_pm = null;
     if (bootServices() == null) {

@@ -1328,7 +1328,8 @@ pub fn scrubber_if_needed(gpu: TxGpu) TxError!void {
     logLine("SCRUB: handoff DONE - SEC2/GSP domains un-gated");
 }
 
-pub fn stage(gpu: pci.Gpu, family_name: []const u8) Outcome {
+pub fn stage(gpu: pci.Gpu, armed: bool, family_name: []const u8) Outcome {
+    if (!armed) return .skipped;
     const tg = TxGpu.fromGpu(gpu);
     const turing = isTuring(family_name);
 

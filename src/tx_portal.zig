@@ -185,7 +185,8 @@ pub fn portal_load_ucode(
     portal_load_dmem(gpu, base, 0, dmem);
 }
 
-pub fn stage(gpu: pci.Gpu, family_name: []const u8) Outcome {
+pub fn stage(gpu: pci.Gpu, armed: bool, family_name: []const u8) Outcome {
+    if (!armed) return .skipped;
     _ = gpu;
     _ = family_name;
     if (uefi.system_table.boot_services == null) {

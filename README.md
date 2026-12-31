@@ -34,9 +34,11 @@ That project is GPL-2.0-only and so is this one. Keep the credit.
 > has only been exercised by `zig build` and the QEMU chainload matrix
 > (QEMU has no NVIDIA card, so none of the write stages have ever fired).
 > The first boot on a real card is the first test. **Your GPU is at real
-> risk the moment you create `\i_know_what_i_am_doing.txt` on an armed
-> stick** — until then every safety gate holds and the write stages cannot
-> run. Start with the three disarmed sanity boots in
+> risk the moment you create a per-stage arm file (`\arm-m1-detach.txt`
+> and the later `\arm-m2-*.txt` / `\arm-m3-booter.txt` markers) or the
+> legacy `\i_know_what_i_am_doing.txt` on an armed stick** — until then
+> every safety gate holds and the write stages cannot run. Start with the
+> three disarmed sanity boots in
 > [How to test it on your own PC safely](#how-to-test-it-on-your-own-pc-safely)
 > before you ever arm the stick.
 
@@ -135,8 +137,8 @@ Nothing is written.
 ### 5. Report the safety gates
 
 [`src/safety.zig`](src/safety.zig) prints the state of every gate — chip id,
-BDF pin, arm file — on every boot, even when nothing else is on the stick. See
-[The four safety gates](#the-four-safety-gates).
+BDF pin, per-stage arm files — on every boot, even when nothing else is on the
+stick. See [The four safety gates](#the-four-safety-gates).
 
 ### 6. Check the firmware assets
 
@@ -170,8 +172,11 @@ mutation. None has been executed against a real card yet.
   `flr_phase`, `probe_post_console`, and the `\tx-tolerate-spin.txt` opt-in.
 
 Any stage that does not return `.ran` aborts the card's sequence before the
-next write. Register addresses and poll budgets come from upstream byte-for-byte;
-nothing was inferred.
+next write. A stage whose own arm file is absent returns `.skipped`. If
+`tx_detach` already ran and a later stage is skipped for missing arm, the
+orchestrator calls `tx_detach.restore_vga` before chainload so the card is
+not left with GOP disconnected. Register addresses and poll budgets come
+from upstream byte-for-byte; nothing was inferred.
 
 ### 8. Chainload the OS
 
@@ -241,7 +246,7 @@ boot-service-only, under its own private GUID, gone on reboot. Beyond that,
 every write stage passes through four independent gates in
 [`src/safety.zig`](src/safety.zig). All four must open; any one holds. On
 every boot where an NVIDIA display adapter is found, the first three
-(chip-id, BDF, arm file) print their state before anything else is tried;
+(chip-id, BDF, arm files) print their state before anything else is tried;
 the fourth (the countdown) only fires once the first three have opened
 and the family's asset files are present, so the "write stage begins"
 line never appears on a run that could not have touched the card.
@@ -272,15 +277,27 @@ integrated setup.
 0000:01:00.0
 ```
 
-**3. Arm file.** `\i_know_what_i_am_doing.txt` must exist on the boot volume.
-The file's *content* is never read — its presence alone is the arm. Absence
-is the default, so plugging in a stick without the file does nothing to your
-card. The marker file name is deliberately long and explicit; you type it in
-on purpose.
+**3. Arm files.** Each write stage has its own marker on the boot volume.
+The file's *content* is never read — presence alone is the arm. Absence of
+a stage's file means that stage returns `.skipped` and the orchestrator
+stops before the next write. Absence of every marker is the default, so
+plugging in a stick without any arm file does nothing to your card.
+
+| File | Enables |
+|---|---|
+| `\arm-m1-detach.txt` | `tx_detach` (M1) |
+| `\arm-m2-fwsec.txt` | `tx_fwsec` (M2) |
+| `\arm-m2-portal.txt` | `tx_portal` (M2 portal helpers) |
+| `\arm-m3-booter.txt` | `tx_booter` (M3) |
+
+The legacy single file `\i_know_what_i_am_doing.txt`, if present, is treated
+as all four markers being present.
 
 **4. Countdown.** A 5-second any-key abort window, only once the first three
-have opened. On firmware with no console input the gate is defensive and
-holds — a silent run cannot green-light a write.
+have opened and at least one stage is armed. On firmware with no console
+input the gate is defensive and holds — a silent run cannot green-light a
+write. If no per-stage arm file and no legacy arm file is present, no
+countdown runs.
 
 ### Other invariants
 
@@ -308,64 +325,91 @@ holds — a silent run cannot green-light a write.
 ## How to test it on your own PC safely
 
 > ⚠️ **No build has ever run on real NVIDIA hardware.** The first time you
-> arm the stick, you are the first person doing that. The safety gates stand
-> between you and any GPU write, but once you create
-> `\i_know_what_i_am_doing.txt` on an armed stick with assets present, the
-> write stages fire on your card. There is no undo for a mis-fire of M1–M3.
-> Treat the three disarmed boots below as mandatory, not optional.
+> arm a stage, you are the first person doing that. The safety gates stand
+> between you and any GPU write, but once you create a per-stage arm file
+> on a stick with assets present, that stage can fire on your card. There
+> is no undo for a mis-fire of M2–M3. Treat the three disarmed boots below
+> as mandatory, not optional. Arm one stage at a time.
 
-**Nothing on your card changes while any gate is closed.** Chip-id, BDF
-pin, arm file and the 5-second countdown all have to agree, and the assets
-have to be present. The three disarmed boots below exercise everything
-*except* the GPU writes, so you can verify the gates, the family mapping
-and the chainload behaviour on your own hardware before you arm anything.
+**Nothing on your card changes while every arm file is absent.** Chip-id,
+BDF pin, the per-stage arm files and the 5-second countdown all have to
+agree, and the assets have to be present. The three disarmed boots below
+exercise everything *except* the GPU writes, so you can verify the gates,
+the family mapping and the chainload behaviour on your own hardwarebefore you arm anything.
 
 1. **Disarmed sanity boot (no assets).** Copy `unlock.efi` to a USB stick
    as `\EFI\BOOT\BOOTX64.EFI`. Nothing else on the stick. Boot it. You
-   should see: the M1 sample reading your card, then the three safety
-   lines — `PMC_BOOT_0 looks like a live NVIDIA chip id`,
-   `BDF pin ... absent - no card filter`, and
-   `arm file \i_know_what_i_am_doing.txt absent - no GPU writes` — then
+   should see: the M1 sample reading your card, then the safety lines —
+   `PMC_BOOT_0 looks like a live NVIDIA chip id`,
+   `BDF pin ... absent - no card filter`,
+   `arm-m1-detach.txt absent - M1 will be skipped`,
+   `arm-m2-fwsec.txt absent - M2 will be skipped`,
+   `arm-m2-portal.txt absent - M2 portal helpers will be skipped`,
+   `arm-m3-booter.txt absent - M3 will be skipped`, and
+   `arm summary - M1:absent M2:absent M2p:absent M3:absent` — then
    `family files absent`, then your OS boots. If the chip-id line says
    `does NOT look like`, **stop and report it** — don't go further, that's
    the first gate catching something it doesn't recognise.
 
 2. **BDF pin test.** If you have more than one NVIDIA card, create
    `\tx-select-bdf.txt` on the stick with the single-line BDF of the card
-   you intend to target. Boot again (still no arm file). Confirm the log
+   you intend to target. Boot again (still no arm files). Confirm the log
    says `SAFETY: BDF pin matches this card` on the right one and
    `does NOT match` on the others. If any card logs `unparseable`, fix the
    line — everything stays held until you do.
 
 3. **Assets-present dry run.** Place the family's firmware asset files in
    the layout [Asset file contract](#asset-file-contract) describes.
-   Boot *without* the arm file. The log should now show the asset check
-   passing but `arm file ... absent - no GPU writes`. No countdown, no
-   write. If you see the countdown line without the arm file present, stop
+   Boot *without* any arm file. The log should now show the asset check
+   passing but every per-stage arm line `absent`. No countdown, no
+   write. If you see the countdown line without any arm file present, stop
    and open an issue — that's a safety bug.
 
-4. **Armed dry-run (`\dry-run.txt`).** Keep the arm file and assets, and
-   also create `\dry-run.txt` (any content, even empty). The write stages
-   still run, but every BAR0 and PCI config write is logged as
-   `DRY: would write ...` and the GPU is not mutated. Dry-run does not
-   replace the arm file. Delete `\dry-run.txt` only when you intend a
-   real armed run.
+4. **M1 only — dry-run, then armed.** Create `\arm-m1-detach.txt` (any
+   content, even empty). Also create `\dry-run.txt`. Boot. The countdown
+   runs; the log should show `arm-m1-detach.txt present` and the other
+   three stages `absent`. `tx_detach` runs with writes logged as
+   `DRY: would write ...`; `tx_fwsec` returns `.skipped`; the orchestrator
+   logs `TX: partial arm detected - restoring GOP after tx_detach ran`.
+   Delete `\dry-run.txt` only when you intend the real M1 boot. Boot
+   again with only `\arm-m1-detach.txt`. After chainload, confirm the
+   card comes back with a working display. If the screen stays black,
+   stop — do not add later arm files.
 
-5. **Armed run (first real-hardware test — the card is now at risk).**
-   Create `\i_know_what_i_am_doing.txt` on the stick (any content, even
-   empty). Boot. The 5-second countdown runs; **press any key to abort**
-   if anything looks wrong in the state lines you saw on the three
-   disarmed boots. If you let it run, the four write stages execute in
-   sequence. Have a serial-log capture or phone camera on the boot screen
-   — the mailbox0 and EXCI lines from `tx_booter` are the only operator
-   signal if the run goes sideways. A cold power cycle resets every
-   volatile register on the GPU; it does not touch your disks.
+5. **M1 + M2 fwsec — dry-run, then armed.** Keep `\arm-m1-detach.txt` and
+   add `\arm-m2-fwsec.txt`. Put `\dry-run.txt` back, boot, and confirm
+   the dry-run log covers the FWSEC writes. Delete `\dry-run.txt`, boot
+   armed, and verify the card still comes back clean before going further.
 
-Rollback at any pre-write step: delete `\i_know_what_i_am_doing.txt` or
-the EFI itself, or just unplug the stick. The program never writes to your
-system disk. A fired-but-wedged `tx_booter` is cleared by a cold power
-cycle — pull the plug, wait 30 seconds, boot again without the arm file,
-and the card comes back to stock.
+6. **M1 + M2 + portal — dry-run, then armed.** Keep the M1 and M2 files
+   and add `\arm-m2-portal.txt`. Repeat the dry-run boot, then the armed
+   boot. `tx_portal` is a library helper and performs no writes of its
+   own; the arm file still has to be present or the stage returns
+   `.skipped` and later stages do not run.
+
+7. **M1 + M2 + portal + M3 — dry-run, then armed (first full sequence).**
+   Keep the earlier files and add `\arm-m3-booter.txt`. Dry-run first.
+   Then delete `\dry-run.txt` and boot. The 5-second countdown runs;
+   **press any key to abort** if anything looks wrong in the state lines
+   you saw on the disarmed boots. If you let it run, the four write
+   stages execute in sequence. Have a serial-log capture or phone camera
+   on the boot screen — the mailbox0 and EXCI lines from `tx_booter` are
+   the only operator signal if the run goes sideways. A cold power cycle
+   resets every volatile register on the GPU; it does not touch your
+   disks.
+
+Rollback at any pre-write step: delete the per-stage arm files (or the
+legacy file below) or the EFI itself, or just unplug the stick. The
+program never writes to your system disk. A fired-but-wedged `tx_booter`
+is cleared by a cold power cycle — pull the plug, wait 30 seconds, boot
+again without any arm file, and the card comes back to stock.
+
+**Legacy single-file arm.** If `\i_know_what_i_am_doing.txt` is present
+on the boot volume, it is treated as all four per-stage arm files being
+present. The log still prints each per-stage line as `present`, plus
+`SAFETY: arm file \i_know_what_i_am_doing.txt present`. Use this only
+after the staged walkthrough above has shaken out; the per-stage files
+are the intended path for first hardware runs.
 
 ---
 

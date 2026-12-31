@@ -1116,7 +1116,8 @@ fn fuseVersion(raw: u32) u32 {
 // place to decide what deferred pieces move into the Zig port next.
 // ---------------------------------------------------------------------------
 
-pub fn stage(gpu: pci.Gpu, family_name: []const u8) Outcome {
+pub fn stage(gpu: pci.Gpu, armed: bool, family_name: []const u8) Outcome {
+    if (!armed) return .skipped;
     const tg = TxGpu.fromGpu(gpu);
     logFmt("stage reached for family {s}", .{family_name});
 
