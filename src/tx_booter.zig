@@ -82,7 +82,16 @@ const GSP_BOOT_CAP: usize = 4096;
 const FWIMAGE_CAP: usize = 48 * 1024 * 1024;
 const WPR_META_BUF_CAP: usize = 16 * 1024;
 const V67_CAP: usize = V67_SIZE;
-const RADIX_CAP: usize = 512 * 1024;
+// RADIX_CAP is the per-DMA-allocation ceiling for dmaAlloc and for the
+// radix tree that radix_build publishes across the fwimage. Upstream
+// (loader/src/tx_booter.rs:263-304) does not cap this; it just calls
+// gpu.pci.dma_alloc(total * PAGE). For a 29 MiB tu10x fwimage the radix
+// tree needs ~30.5 MiB contiguous DMA (7424 leaves + 17 tables). An
+// earlier 512 KiB cap rejected every real fwimage at line 470 / 176
+// with ENodev. 64 MiB leaves headroom for future families without
+// re-bumping. Upper bound follows from FWIMAGE_CAP (48 MiB) + the
+// tree overhead (one L2 entry per 512 leaves plus one L1 plus L0).
+const RADIX_CAP: usize = 64 * 1024 * 1024;
 
 // BSS buffers.
 var booter_bundle_store: [BOOTER_BUNDLE_CAP]u8 = undefined;
@@ -600,8 +609,12 @@ pub fn wpr_meta_pack(
         heap_size = layout.gsp_offset - layout.heap_offset;
         flags = 0;
     }
-    wr64(meta, 88, nonwpr_off);
-    wr64(meta, 96, nonwpr_off);
+    // 88 and 96 intentionally both hold nonwpr_off: they are distinct
+    // WPR-meta fields (gspFwRsvdStart at 88, nonWprHeapOffset at 96) that
+    // happen to point at the same address. Upstream tx_booter.rs keeps
+    // the same pair; not a copy-paste mistake.
+    wr64(meta, 88, nonwpr_off); // gspFwRsvdStart
+    wr64(meta, 96, nonwpr_off); // nonWprHeapOffset
     wr64(meta, 104, nonwpr_size);
     wr64(meta, 112, wpr_start);
     wr64(meta, 120, heap_off);
