@@ -605,8 +605,12 @@ pub fn detach_and_claim_opts(pci_handle: Handle, opts: ClaimOpts) ?Claim {
         baseline[1] & 0x4 != 0,
     });
     if (opts.enable_command and baseline[1] & 0x2 == 0) {
-        logLine("PCI command MEMORY bit did not stick after both enable paths");
-        return null;
+        if (dry_run.active) {
+            logLine("PCI command MEMORY bit did not stick - expected under dry-run (writes intercepted); continuing the orchestration check");
+        } else {
+            logLine("PCI command MEMORY bit did not stick after both enable paths");
+            return null;
+        }
     }
     return .{
         .baseline = baseline,
