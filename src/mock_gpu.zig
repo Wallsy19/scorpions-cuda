@@ -243,6 +243,19 @@ pub fn seedRegisters() void {
     // expects: level-3 read/write, violation-report enabled.
     ok = writeMock32(reg.FUSE_SS_PLM, 0x0007_0077) and ok;
 
+    // Turing FEAT / speed-select window, seeded from the real TU104 (10de:1e89)
+    // cold-state read captured in the rebar-chain success log on 2027-01-01.
+    // These let the tensor/selector stage react in sim as the actual card does
+    // before it opens: PLM STOCK-LOCK (0xffffff8f), selectors at fuse default,
+    // READOUT nonzero (throttled), SM issue-rate modifier live.
+    if (fake_family == .tu10x or fake_family == .tu11x) {
+        ok = writeMock32(reg.TU10X_FEAT_PLM, 0xffff_ff8f) and ok;
+        ok = writeMock32(reg.TU10X_FEAT_SS0, 0x0000_4010) and ok;
+        ok = writeMock32(reg.TU10X_FEAT_SS1, 0x0000_0000) and ok;
+        ok = writeMock32(reg.TU10X_FEAT_READOUT, 0x0040_0080) and ok;
+        ok = writeMock32(reg.SM_ISSUE_RATE_MODIFIER, 0xbadf_1201) and ok;
+    }
+
     if (!ok) {
         console.printLine("MOCK: seedRegisters store missed - BAR0 scratch does not cover seeded offsets");
         return;

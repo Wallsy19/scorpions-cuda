@@ -74,6 +74,7 @@ pub const ADA_FBPA_PLM: u32 = 0x9a0148;
 pub const TU10X_FEAT_PLM: u32 = 0x409650;
 pub const TU10X_FEAT_SS0: u32 = 0x409664;
 pub const TU10X_FEAT_READOUT: u32 = 0x409668;
+pub const TU10X_FEAT_SS1: u32 = 0x40966c;
 
 // --- XP3G link / PLM --------------------------------------------------------
 pub const XP3G_PLM0: u32 = 0x08e1b0;

@@ -8,6 +8,9 @@ const std = @import("std");
 const console = @import("../console.zig");
 const pci = @import("../pci.zig");
 const tx = @import("../tx.zig");
+const tx_booter = @import("../tx_booter.zig");
+const tx_core = @import("../tx_core.zig");
+const reg = @import("../reg.zig");
 const chain = @import("../chain.zig");
 const mock_gpu = @import("../mock_gpu.zig");
 const family = @import("../family.zig");
@@ -67,21 +70,77 @@ const nvuu_json =
 ;
 
 pub fn run(name: []const u8) !Report {
-    if (!eql(name, "tu104-dryrun-m1")) {
-        return .{
-            .scenario = name,
-            .stick_files = 0,
-            .gpu_id = "none",
-            .gpu_family = "none",
-            .log = "",
-            .writes = 0,
-            .chain_reached = false,
-            .chain_attempts = 0,
-            .ok = false,
-            .fail_reason = "unknown scenario name",
-        };
-    }
-    return runTu104DryrunM1();
+    if (eql(name, "tu104-dryrun-m1")) return runTu104DryrunM1();
+    if (eql(name, "tu104-tensor-report")) return runTu104TensorReport();
+    return .{
+        .scenario = name,
+        .stick_files = 0,
+        .gpu_id = "none",
+        .gpu_family = "none",
+        .log = "",
+        .writes = 0,
+        .chain_reached = false,
+        .chain_attempts = 0,
+        .ok = false,
+        .fail_reason = "unknown scenario name",
+    };
+}
+
+// Read-only proof of the speed-select (cores + tensor) report over a mock
+// seeded from the real TU104 cold-state read. No dry-run, no tx.run: mock
+// stays active so report_selectors reads the seeded BAR, and a simulated
+// full-rate unlock is written straight to the mock so the verdict flips.
+fn runTu104TensorReport() !Report {
+    sim_console.reset();
+    sim_files.reset();
+    sim_pci_io.reset();
+    sim_bs.reset();
+    sim_bs.install();
+
+    sim_files.seedStick("\\mock-gpu.txt", "10de:1e89:tu10x\n");
+
+    console.printLine("Scorpions CUDA");
+    console.printLine("TENSOR-REPORT sim: read-only selector decode over a seeded TU104");
+
+    mock_gpu.load();
+    mock_gpu.seedRegisters();
+
+    var gpus: [8]pci.Gpu = undefined;
+    const n = pci.findDisplays(&gpus);
+    if (n == 0) return failReport("tu104-tensor-report", "GPU discovery returned no synthetic TU104 card");
+    // Keep mock_gpu.active = true so read32Raw/write32 hit the seeded mock BAR.
+    const gpu = tx_core.TxGpu.fromGpu(gpus[0]);
+
+    console.printLine("TENSOR-REPORT: cold (stock) state");
+    tx_booter.report_selectors(gpu, "tu10x");
+
+    // Simulate a successful unlock landing: every selector full rate, READOUT 0.
+    gpu.write32(reg.TU10X_FEAT_SS0, 0x8888_8888);
+    gpu.write32(reg.TU10X_FEAT_SS1, 0x0000_0008);
+    gpu.write32(reg.TU10X_FEAT_READOUT, 0x0000_0000);
+    console.printLine("TENSOR-REPORT: after a simulated full-rate unlock");
+    tx_booter.report_selectors(gpu, "tu10x");
+
+    console.flushToStick();
+    const log = sim_console.captured();
+
+    if (std.mem.indexOf(u8, log, "TENSOR: READOUT=0x400080 nonzero") == null)
+        return failReport("tu104-tensor-report", "cold report did not show the seeded throttled READOUT (0x400080)");
+    if (std.mem.indexOf(u8, log, "every SM unit at full rate (cores + tensor unlocked)") == null)
+        return failReport("tu104-tensor-report", "post-unlock report did not show the cores+tensor unlocked verdict");
+
+    return .{
+        .scenario = "tu104-tensor-report",
+        .stick_files = sim_files.stickFileCount(),
+        .gpu_id = "10de:1e89",
+        .gpu_family = "tu10x",
+        .log = log,
+        .writes = sim_pci_io.writeCount(),
+        .chain_reached = false,
+        .chain_attempts = 0,
+        .ok = true,
+        .fail_reason = "",
+    };
 }
 
 fn runTu104DryrunM1() !Report {

@@ -660,6 +660,50 @@ pub fn write_selector(gpu: TxGpu, name: []const u8, offset: u32, unlock: u32) Tx
 }
 
 // ---------------------------------------------------------------------------
+// Speed-select (cores + tensor) readback + decode. READ-ONLY: no card writes,
+// so it is safe to call on any boot. The nine per-unit SM rate selectors live
+// in FEAT_SS0 (eight 4-bit nibbles) and FEAT_SS1 (the ninth). Per nibble:
+//   bit3      = override-enable (1 = active override, 0 = fuse default)
+//   bits[2:0] = divider code (0 = 1x full rate, 1 = 1/2, 2 = 1/4, 3 = 1/8)
+// The FEAT_READOUT register is the authoritative verdict: 0 means every unit
+// (the FP16-accumulate unit that governs tensor rate included) runs full rate,
+// i.e. cores AND tensor are unlocked. Nonzero means a throttle remains.
+// ---------------------------------------------------------------------------
+
+fn sel_rate(nibble: u32) []const u8 {
+    return switch (nibble & 0x7) {
+        0 => "1x",
+        1 => "1/2",
+        2 => "1/4",
+        3 => "1/8",
+        else => "rsvd",
+    };
+}
+
+pub fn report_selectors(gpu: TxGpu, family_name: []const u8) void {
+    const turing = family.isTuring(family_name);
+    const ss0_at: u32 = if (turing) TU10X_FEAT_SS0 else reg.FEAT_SS0;
+    const ss1_at: u32 = if (turing) TU10X_FEAT_SS1 else reg.FEAT_SS1;
+    const ro_at: u32 = if (turing) TU10X_FEAT_READOUT else reg.FEAT_READOUT_1;
+    const ss0 = gpu.read32Raw(ss0_at);
+    const ss1 = gpu.read32Raw(ss1_at);
+    const ro = gpu.read32Raw(ro_at);
+    logFmt("TENSOR: SS0=0x{x:0>8} SS1=0x{x:0>8} READOUT=0x{x:0>8}", .{ ss0, ss1, ro });
+    var i: u5 = 0;
+    while (i < 8) : (i += 1) {
+        const nib = (ss0 >> (@as(u5, i) * 4)) & 0xf;
+        logFmt("TENSOR:   unit{d} = {s} ({s})", .{ i, sel_rate(nib), if (nib & 0x8 != 0) "override" else "fuse-default" });
+    }
+    const nib8 = ss1 & 0xf;
+    logFmt("TENSOR:   unit8 = {s} ({s})", .{ sel_rate(nib8), if (nib8 & 0x8 != 0) "override" else "fuse-default" });
+    if (ro == 0) {
+        logLine("TENSOR: READOUT=0 - every SM unit at full rate (cores + tensor unlocked)");
+    } else {
+        logFmt("TENSOR: READOUT=0x{x} nonzero - one or more SM units still throttled", .{ro});
+    }
+}
+
+// ---------------------------------------------------------------------------
 // EXCI cause name + mailbox0 verdict (upstream 1:1).
 // ---------------------------------------------------------------------------
 
@@ -1039,6 +1083,7 @@ pub fn verify_execution(gpu: TxGpu, family_name: []const u8, payload_mode: bool,
         return;
     }
     // Payload mode - PLM-open plus selectors landing.
+    report_selectors(gpu, family_name);
     if (turing) {
         if (ss0 != SS0_UNLOCK or ss1 != SS1_UNLOCK) {
             if (plm == 0xffff_ffff) {
