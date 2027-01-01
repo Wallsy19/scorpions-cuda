@@ -26,7 +26,10 @@
 // runs in reverse order before this function returns (and therefore before
 // chainload). Today only tx_detach has a restore (`restore_vga`).
 
+const std = @import("std");
+const uefi = std.os.uefi;
 const pci = @import("pci.zig");
+const PciIo = @import("pci_io.zig").PciIo;
 const family = @import("family.zig");
 const assets = @import("assets.zig");
 const sample = @import("sample.zig");
@@ -43,14 +46,61 @@ const tx_fwsec = @import("tx_fwsec.zig");
 const tx_portal = @import("tx_portal.zig");
 const tx_booter = @import("tx_booter.zig");
 
+const attr_set: u32 = 1;
+const gop_handle_cap: usize = 64;
+
+var detach_restored: bool = false;
+
+fn restoreSavedAttrs(gpu: pci.Gpu, initial_attrs: ?u64) void {
+    const mask = initial_attrs orelse return;
+    if (dry_run.active) {
+        dry_run.logAttributes("set", mask);
+        return;
+    }
+    if (mock_gpu.active) return;
+    _ = gpu.pci.attributes(gpu.pci, attr_set, mask, null);
+}
+
+fn closeExclusivePci(gpu: pci.Gpu) void {
+    if (mock_gpu.active) return;
+    const bs = uefi.system_table.boot_services orelse return;
+    bs.closeProtocol(gpu.handle, PciIo, uefi.handle, null) catch {};
+}
+
+fn reconnectGopAndPci(gpu: pci.Gpu) void {
+    if (mock_gpu.active) return;
+    const bs = uefi.system_table.boot_services orelse return;
+    bs.connectController(gpu.handle, null, null, true) catch {};
+    const handles = (bs.locateHandleBuffer(.{ .by_protocol = &uefi.protocol.GraphicsOutput.guid }) catch return) orelse return;
+    defer bs.freePool(@ptrCast(@alignCast(handles.ptr))) catch {};
+    const n = @min(handles.len, gop_handle_cap);
+    var i: usize = 0;
+    while (i < n) : (i += 1) {
+        const gop = handles[i];
+        if (!tx_detach.gop_belongs_to_target(gop, gpu.handle)) continue;
+        bs.connectController(gop, null, null, true) catch {};
+    }
+}
+
+fn restoreAfterDetach(gpu: pci.Gpu) void {
+    if (detach_restored) return;
+    detach_restored = true;
+    console.printLine("TX: restoring GOP, attributes, and PciIo after tx_detach");
+    if (tx_detach.last_claim) |claim| {
+        restoreSavedAttrs(gpu, claim.initial_attrs);
+        tx_detach.restore_vga(gpu.pci, claim.initial_attrs);
+    }
+    closeExclusivePci(gpu);
+    reconnectGopAndPci(gpu);
+}
+
 /// Undo a successful tx_detach when a later stage is skipped for missing
 /// arm. tx_fwsec and tx_booter have no restore in this tree; tx_portal is
 /// library-only and changes nothing.
 fn rollbackPartialArm(gpu: pci.Gpu, detach_ran: bool) void {
     if (!detach_ran) return;
     console.printLine("TX: partial arm detected - restoring GOP after tx_detach ran");
-    const claim = tx_detach.last_claim orelse return;
-    tx_detach.restore_vga(gpu.pci, claim.initial_attrs);
+    restoreAfterDetach(gpu);
 }
 
 pub fn run(gpus: []const pci.Gpu) usize {
@@ -119,9 +169,12 @@ pub fn run(gpus: []const pci.Gpu) usize {
         // `.skipped` abort (missing arm file) never touched the card and
         // needs no recovery.
         var any_failed = false;
+        var detach_touched = false;
+        detach_restored = false;
         stages: {
             const o_detach = tx_detach.stage(gpu, arm.m1);
             if (o_detach == .failed) any_failed = true;
+            if (o_detach == .ran or o_detach == .failed) detach_touched = true;
             if (o_detach != .ran) {
                 console.printLine("TX: tx_detach did not run - abandoning transaction, no further writes");
                 break :stages;
@@ -157,7 +210,7 @@ pub fn run(gpus: []const pci.Gpu) usize {
         // and each produces a single log line; the orchestrator always
         // continues to chain-to-OS whatever SBR decides.
         sbr.attemptRecovery(&gpu, any_failed);
+        if (detach_touched) restoreAfterDetach(gpu);
     }
     return completed;
 }
-

@@ -565,7 +565,7 @@ pub fn layout_from_registers(gpu: TxGpu, family_name: []const u8, image_size: u6
     const boot = (frts -% boot_size) & ~@as(u64, 4095);
     const gsp = (boot -% image_size) & ~@as(u64, 64 * 1024 - 1);
     const heap_pair: struct { req: u64, tag: []const u8 } = if (smallWprEffective(isTuring(family_name)))
-        .{ .req = 0xF000, .tag = "small-WPR 960 KiB (Turing default, Cyridd recipe)" }
+        .{ .req = 0xF0000, .tag = "small-WPR 960 KiB (Turing default, Cyridd recipe)" }
     else
         .{ .req = 88 << 20, .tag = "driver-exact 88 MiB" };
     const heap_off = (gsp -% heap_pair.req) & ~@as(u64, 1024 * 1024 - 1);
@@ -821,6 +821,14 @@ pub fn fwsec_ignite(gpu: TxGpu, layout: *const LayoutOut) TxError!void {
     const GSP_BASE: u32 = 0x0011_0000;
     const GSP_FBIF: u32 = 0x0011_0600;
     const GSP_FALCON2: u32 = 0x0011_1000;
+    // WPR2 cold precondition: re-firing FWSEC against an already-up WPR is
+    // undefined. The Turing path checks this in stage() before dispatching
+    // to fwsec_ignite_tu10x; this guards the GA10x/AD10x path.
+    const wpr_hi_entry = try gpu.read32(0x001f_a828);
+    if ((wpr_hi_entry >> 4) != 0) {
+        logFmt("FWSEC: WPR2 already initialized (hi=0x{x}) - refusing", .{wpr_hi_entry});
+        return TxError.EBusy;
+    }
     if (!ultrafast()) logFmt("FWSEC: reading PROM at 0x{x}", .{PROM_WINDOW});
     const rom = try readProm(gpu, true);
     if (!ultrafast()) logFmt("FWSEC: PROM bytes={d} signature=0x{x:0>4}", .{ PROM_BYTES, le16(rom, 0) });
@@ -1201,6 +1209,10 @@ fn loadBooter(bundle: []const u8) TxError!struct { hdr: BooterHdr, image: []cons
             logFmt("Booter: transfer range outside image (0x{x}+0x{x})", .{ r[0], r[1] });
             return TxError.EInval;
         }
+    }
+    if (hdr.data_off > hdr.patch_loc or @as(u64, hdr.patch_loc) + hdr.sig_bytes > @as(u64, hdr.data_off) + hdr.data_size) {
+        logLine("Booter: signature DMEM range inconsistent");
+        return TxError.EInval;
     }
     if (image_size != 7424 or hdr.patch_loc != 0x1a00 or hdr.ucode_id != 0xd or hdr.engine_id != 1 or hdr.num_sigs != 2 or sig_total != 384 * 2 or bundle.len != 72 + image_size + sig_total) {
         logFmt("Booter: geometry mismatch for scrub (image {d} patch 0x{x} ucode 0x{x} sigs {d} total {d})", .{

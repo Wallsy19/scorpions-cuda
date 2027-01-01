@@ -8,7 +8,7 @@
 //
 // Presence of \mock-gpu.txt on the boot volume is the request. When loaded,
 // `active` is the single source of truth every real-hardware access path reads
-// before touching PCI. Reads of BAR0 come from a 1 MiB BSS scratch
+// before touching PCI. Reads of BAR0 come from a 16 MiB BSS scratch
 // (`mock_bar0`); writes go to the same scratch (dry-run still wins at the
 // write intercept). Polls short-circuit: the expected value is forced into
 // the scratch slot and the call returns success with a `MOCK:` log line, so
@@ -40,9 +40,10 @@ pub var fake_vid: u16 = 0x10de;
 pub var fake_did: u16 = 0x1f82;
 pub var fake_family: FakeFamily = .tu10x;
 
-/// 1 MiB BAR0 scratch. All register reads and writes against the mock card
+/// 16 MiB BAR0 scratch. All register reads and writes against the mock card
 /// land here. Any u32 read of an offset never written returns 0.
-pub var mock_bar0: [1024 * 1024]u8 = @splat(0);
+/// NVIDIA BAR0 is 16 MiB and covers PROM (0x300000) plus 0x9a0148.
+pub var mock_bar0: [16 * 1024 * 1024]u8 = @splat(0);
 
 /// A PciIo instance that stands in for the mock card's protocol pointer.
 /// The Zig wrappers (barRead32 / barWrite32 / cfgRead16 / cfgRead32 /
@@ -64,8 +65,15 @@ const DEFAULT_LINE = "10de:1f82:tu10x";
 
 /// True when \mock-gpu.txt exists on the boot volume. Content is still read;
 /// a bogus file never silently disables mock mode.
+/// Boot-volume I/O errors are treated as a mock request so a present but
+/// unreadable marker cannot fall through to real PciIo discovery.
 pub fn requested() bool {
-    return files.existsOnBoot(files.utf16("\\mock-gpu.txt"));
+    const path = files.utf16("\\mock-gpu.txt");
+    const root = files.bootRoot() orelse return true;
+    defer root.close() catch {};
+    const file = root.open(path, .read, .{}) catch |err| return err != error.NotFound;
+    file.close() catch {};
+    return true;
 }
 
 /// Parse \mock-gpu.txt (if present) and set the configured fields. Idempotent:
@@ -189,7 +197,7 @@ fn scanHex4(s: []const u8, i: *usize) ?u16 {
 fn pmcBoot0() u32 {
     return switch (fake_family) {
         .tu10x => 0x16600000, // Turing TU10x
-        .tu11x => 0x16800000, // Turing TU11x
+        .tu11x => 0x16600000, // Turing TU11x (chipIdOk token; 0x168 is not accepted)
         .ga102 => 0x17200000, // Ampere GA10x
         .ad102 => 0x19200000, // Ada AD10x
     };
@@ -208,35 +216,98 @@ fn fbSizeMib() u32 {
 /// Idempotent so main.zig and tx.zig can both call defensively.
 pub fn seedRegisters() void {
     if (!active or seeded) return;
-    seeded = true;
+
+    var ok = true;
 
     // PMC_BOOT_0 - chip-id. Picked to satisfy safety.chipIdOk's architecture
     // whitelist for the configured family.
-    writeMock32(reg.PMC_BOOT_0, pmcBoot0() | 0xa1);
+    ok = writeMock32(reg.PMC_BOOT_0, pmcBoot0() | 0xa1) and ok;
 
     // FB_SIZE_MIB - plausible frame-buffer size so tx_fwsec's layout math
     // doesn't collapse to zero.
-    writeMock32(reg.FB_SIZE_MIB, fbSizeMib());
+    ok = writeMock32(reg.FB_SIZE_MIB, fbSizeMib()) and ok;
 
-    // WPR2 bounds - a 2 MiB window near the top of FB. These values are
-    // read back by tx_fwsec/tx_booter; the exact numbers don't matter beyond
-    // "plausible, well above 0".
+    // MMU_PLM / LOCK - layout_from_registers requires MMU_PLM bit 0 and
+    // lock lo/hi consistent with FB size. Encoding matches WPR2: raw = addr >> 8.
     const fb_bytes: u64 = @as(u64, fbSizeMib()) * 1024 * 1024;
-    const wpr2_hi: u64 = fb_bytes - 0x1000;
-    const wpr2_lo: u64 = wpr2_hi - (2 * 1024 * 1024);
-    writeMock32(reg.WPR2_LO, @intCast(wpr2_lo >> 8 & 0xffff_ffff));
-    writeMock32(reg.WPR2_HI, @intCast(wpr2_hi >> 8 & 0xffff_ffff));
+    ok = writeMock32(reg.MMU_PLM, 0xffff_ff8f) and ok;
+    ok = writeMock32(reg.MMU_LOCK_LO, @intCast((fb_bytes - (1 << 20)) >> 8)) and ok;
+    ok = writeMock32(reg.MMU_LOCK_HI, @intCast(fb_bytes >> 8)) and ok;
+
+    // WPR2 stays 0 on a cold mock. tx_fwsec treats WPR2_HI != 0 as already
+    // provisioned and skips FWSEC; publishFwsecWpr2 raises lo/hi after GSP
+    // STARTCPU so the bring-up path can be shaken down.
 
     // Fuse PLM - locked value matching a stock card (all source-enable bits
     // set, all source-disable bits cleared). Same shape upstream tx_booter
     // expects: level-3 read/write, violation-report enabled.
-    writeMock32(reg.FUSE_SS_PLM, 0x0007_0077);
+    ok = writeMock32(reg.FUSE_SS_PLM, 0x0007_0077) and ok;
+
+    if (!ok) {
+        console.printLine("MOCK: seedRegisters store missed - BAR0 scratch does not cover seeded offsets");
+        return;
+    }
+    seeded = true;
 }
 
-fn writeMock32(off: u32, value: u32) void {
+fn writeMock32(off: u32, value: u32) bool {
     const o: usize = @intCast(off);
-    if (o + 4 > mock_bar0.len) return;
-    std.mem.writeInt(u32, mock_bar0[o..][0..4], value, .little);
+    if (o + 4 > mock_bar0.len) return false;
+    std.mem.writeInt(u32, @ptrCast(mock_bar0[o..].ptr), value, .little);
+    return true;
+}
+
+fn readMock32(off: u32) u32 {
+    const o: usize = @intCast(off);
+    if (o + 4 > mock_bar0.len) return 0;
+    return std.mem.readInt(u32, @ptrCast(mock_bar0[o..].ptr), .little);
+}
+
+/// FRTS offset from the same FB/VGA/MMU inputs layout_from_registers uses.
+/// Image and boot sizes do not affect frts; only wpr_end does.
+fn layoutFrtsFromScratch() ?u64 {
+    const fb_raw = readMock32(reg.FB_SIZE_MIB);
+    if (fb_raw == 0 or fb_raw == 0xffff_ffff) return null;
+    const usable_fb = @as(u64, fb_raw) << 20;
+    if (usable_fb < 256 << 20) return null;
+    const vga_raw = readMock32(reg.VGA_WORKSPACE);
+    var vga_base = usable_fb - (1 << 20);
+    if (vga_raw & (1 << 3) != 0) {
+        vga_base = (@as(u64, vga_raw >> 8)) << 16;
+        if (vga_base < usable_fb - (1 << 20)) {
+            vga_base = usable_fb - 0x20000;
+        }
+    }
+    if (vga_base >= usable_fb) return null;
+    const lo_raw = readMock32(reg.MMU_LOCK_LO);
+    const hi_raw = readMock32(reg.MMU_LOCK_HI);
+    const mmu_lock_low = (@as(u64, lo_raw >> 4)) << 12;
+    const mmu_hi = (@as(u64, hi_raw >> 4)) << 12;
+    const mmu_top = (mmu_hi +| 0xffff) & ~@as(u64, 0xffff);
+    const mmu_lock_valid = mmu_hi >= mmu_lock_low and (mmu_top >> 20) == (usable_fb >> 20);
+    const reserved = if (mmu_lock_valid and mmu_lock_low < vga_base) mmu_lock_low else vga_base;
+    const wpr_end = reserved & ~@as(u64, 128 * 1024 - 1);
+    if (wpr_end < (1 << 20)) return null;
+    return wpr_end - (1 << 20);
+}
+
+/// Mock FWSEC hook: publish WPR2 lo/hi that match layout.frts_offset.
+/// Turing's exact hi gate is (frts + 0xe0000) >> 8; Ampere/Ada only require
+/// the lo page to match and hi below wpr_end, which this window satisfies.
+fn publishFwsecWpr2() void {
+    const frts = layoutFrtsFromScratch() orelse return;
+    const lo: u32 = @truncate(frts >> 8);
+    const hi: u32 = @truncate((frts + 0xe_0000) >> 8);
+    _ = writeMock32(reg.WPR2_LO, lo);
+    _ = writeMock32(reg.WPR2_HI, hi);
+    console.printLine("MOCK: FWSEC WPR2 published from layout.frts_offset (no hardware)");
+}
+
+fn maybePublishWpr2AfterFwsecStart(off: u64, value: u32) void {
+    // GSP CPUCTL start is bit 1 at +0x100, or the alias path at +0x130.
+    if (off != 0x0011_0100 and off != 0x0011_0130) return;
+    if (value & (1 << 1) == 0) return;
+    publishFwsecWpr2();
 }
 
 // ---------------------------------------------------------------------------
@@ -246,14 +317,15 @@ fn writeMock32(off: u32, value: u32) void {
 pub fn barRead32(off: u64) u32 {
     if (off + 4 > mock_bar0.len) return 0;
     const o: usize = @intCast(off);
-    return std.mem.readInt(u32, mock_bar0[o..][0..4], .little);
+    return std.mem.readInt(u32, @ptrCast(mock_bar0[o..].ptr), .little);
 }
 
 pub fn barWrite32(off: u64, value: u32) void {
     if (off + 4 > mock_bar0.len) return;
     const o: usize = @intCast(off);
-    std.mem.writeInt(u32, mock_bar0[o..][0..4], value, .little);
+    std.mem.writeInt(u32, @ptrCast(mock_bar0[o..].ptr), value, .little);
     logWrite(off, value);
+    maybePublishWpr2AfterFwsecStart(off, value);
 }
 
 fn logWrite(off: u64, value: u32) void {
@@ -269,7 +341,7 @@ pub fn pollForced(off: u32, mask: u32, expect: u32) void {
     const cur = barRead32(off);
     if ((cur & mask) == expect) return;
     const new_val = (cur & ~mask) | (expect & mask);
-    writeMock32(off, new_val);
+    _ = writeMock32(off, new_val);
     var buf: [128]u8 = undefined;
     const msg = std.fmt.bufPrint(&buf, "MOCK: pollUs forced BAR0[0x{x}] mask 0x{x:0>8} expect 0x{x:0>8} (wrote expected, no hardware)", .{ off, mask, expect }) catch "MOCK: pollUs forced (no hardware)";
     console.printLine(msg);

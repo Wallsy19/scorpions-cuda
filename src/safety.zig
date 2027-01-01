@@ -112,7 +112,16 @@ pub fn bdfPinState() BdfState {
     // filter, all cards" - a regression on the same fail-open class as the
     // malformed-content path.
     const path = files.utf16("\\tx-select-bdf.txt");
-    if (!files.existsOnBoot(path)) return .absent;
+    // existsOnBoot is not a presence test: it returns false on every
+    // bootRoot/Open failure, not only NotFound. Probe with a tri-state so
+    // only confirmed absence widens the pin; bootRoot miss or any other
+    // open error holds as malformed.
+    const root = files.bootRoot() orelse return .malformed;
+    defer root.close() catch {};
+    const pin_file = root.open(path, .read, .{}) catch |err| {
+        return if (err == error.NotFound) .absent else .malformed;
+    };
+    pin_file.close() catch {};
     // 512 bytes so a user who stacks comment lines before the pin cannot
     // silently truncate the real line out of the buffer. files.readBoot
     // reads at most buf.len bytes and never errors on a larger file: a
@@ -218,7 +227,7 @@ pub fn abortWindow(secs: usize) AbortReason {
     var ticks: usize = secs * 10;
     while (ticks > 0) : (ticks -= 1) {
         if (con.readKeyStroke()) |_| return .key_pressed else |_| {}
-        bs.stall(100_000) catch {};
+        bs.stall(100_000) catch return .no_console;
     }
     return .timeout;
 }
@@ -409,4 +418,3 @@ test "parseBdf is strict" {
     // Exactly 16 hex digits must succeed (fills usize exactly on x86_64).
     try std.testing.expect(parseBdf("ffffffffffffffff:01:00.0") != null);
 }
-

@@ -9,6 +9,8 @@ const uefi = std.os.uefi;
 const File = uefi.protocol.File;
 const build_options = @import("build_options");
 
+var sha256_chunk: [64 * 1024]u8 = undefined;
+
 pub fn bootRoot() ?*File {
     if (comptime build_options.sim) return @import("sim/files.zig").bootRoot();
     const bs = uefi.system_table.boot_services orelse return null;
@@ -128,11 +130,10 @@ pub fn sha256BootFile(path: [*:0]const u16) ?[32]u8 {
     const f = root.open(path, .read, .{}) catch return null;
     defer f.close() catch {};
     var sha = std.crypto.hash.sha2.Sha256.init(.{});
-    var chunk: [64 * 1024]u8 = undefined;
     while (true) {
-        const n = f.read(&chunk) catch return null;
+        const n = f.read(&sha256_chunk) catch return null;
         if (n == 0) break;
-        sha.update(chunk[0..n]);
+        sha.update(sha256_chunk[0..n]);
     }
     var digest: [32]u8 = undefined;
     sha.final(&digest);
@@ -143,6 +144,7 @@ pub fn utf16(comptime ascii: []const u8) [*:0]const u16 {
     const wide = comptime blk: {
         var out: [ascii.len:0]u16 = undefined;
         for (ascii, 0..) |c, i| out[i] = c;
+        out[ascii.len] = 0;
         break :blk out;
     };
     return &wide;

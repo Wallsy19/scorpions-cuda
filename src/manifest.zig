@@ -57,7 +57,7 @@ pub fn load(stick_path: [*:0]const u16) void {
     overflow_logged = false;
     manifest_usable = false;
     skip_marker = files.existsOnBoot(files.utf16("\\skip-manifest.txt"));
-    manifest_present = files.existsOnBoot(stick_path);
+    manifest_present = probeManifestPresent(stick_path);
 
     if (!manifest_present) {
         if (skip_marker) {
@@ -79,6 +79,17 @@ pub fn load(stick_path: [*:0]const u16) void {
 
     parseManifest(data);
     manifest_usable = true;
+}
+
+/// True unless the manifest is confirmed absent (`NotFound`). `bootRoot`
+/// failure and every other open error count as present so a skip marker
+/// cannot disable hash checks while the manifest may still be on the stick.
+fn probeManifestPresent(path: [*:0]const u16) bool {
+    const root = files.bootRoot() orelse return true;
+    defer root.close() catch {};
+    const file = root.open(path, .read, .{}) catch |err| return err != error.NotFound;
+    file.close() catch {};
+    return true;
 }
 
 pub fn report() void {

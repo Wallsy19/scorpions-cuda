@@ -41,7 +41,7 @@ pub fn load(stick_path: [*:0]const u16) void {
     overflow_logged = false;
     list_usable = false;
     skip_marker = files.existsOnBoot(files.utf16("\\skip-tested-cards.txt"));
-    list_present = files.existsOnBoot(stick_path);
+    list_present = probeListPresent(stick_path);
 
     if (!list_present) {
         if (skip_marker) {
@@ -63,6 +63,17 @@ pub fn load(stick_path: [*:0]const u16) void {
 
     parseList(data);
     list_usable = true;
+}
+
+/// True unless the list is confirmed absent (`NotFound`). `bootRoot` failure
+/// and every other open error count as present so a skip marker cannot
+/// disable the whitelist while the list may still be on the stick.
+fn probeListPresent(path: [*:0]const u16) bool {
+    const root = files.bootRoot() orelse return true;
+    defer root.close() catch {};
+    const file = root.open(path, .read, .{}) catch |err| return err != error.NotFound;
+    file.close() catch {};
+    return true;
 }
 
 pub fn verify(vid: u16, did: u16) Verdict {
@@ -194,4 +205,3 @@ fn printCardLine(comptime fmt: []const u8, vid: u16, did: u16) void {
     };
     console.printLine(line);
 }
-

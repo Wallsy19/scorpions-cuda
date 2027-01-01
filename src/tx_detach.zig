@@ -39,6 +39,12 @@ const cap_id_pm: u8 = 0x01;
 const stall_d0_us: usize = 20_000;
 const t_end: u8 = 0x7f;
 
+const PmCapScan = union(enum) {
+    found: u8,
+    absent,
+    failed,
+};
+
 pub const VGA_ATTR_MASK: u64 = 0x001C;
 
 const guid_driver_binding align(8) = Guid{
@@ -131,8 +137,8 @@ fn optHandleHex(h: ?Handle) usize {
     return if (h) |v| @intFromPtr(v) else 0;
 }
 
-fn cfgRead16(io: *PciIo, offset: u32) u16 {
-    return io.cfgRead16(offset) orelse 0;
+fn cfgRead16(io: *PciIo, offset: u32) ?u16 {
+    return io.cfgRead16(offset);
 }
 
 fn cfgRead32(io: *PciIo, offset: u32) ?u32 {
@@ -187,13 +193,17 @@ fn copyDevicePath(handle: Handle, buf: *[dp_cap]u8) ?[]const u8 {
     const dp = (bs.openProtocol(DevicePath, handle, .{
         .get_protocol = .{ .agent = uefi.handle },
     }) catch return null) orelse return null;
+    // EFI DevicePath protocol publishes no length. Cap the walk at dp_cap and
+    // treat a missing END before that conservative max as failure.
+    const src_max: usize = dp_cap;
     const base: [*]const u8 = @ptrCast(dp);
     var off: usize = 0;
-    while (off + 4 <= dp_cap) {
+    while (off + 4 <= src_max) {
         const len = @as(usize, base[off + 2]) | (@as(usize, base[off + 3]) << 8);
-        if (len < 4 or off + len > dp_cap) return null;
+        if (len < 4 or off + len > src_max) return null;
+        const ended = base[off] == t_end;
         off += len;
-        if (base[off - len] == t_end) {
+        if (ended) {
             @memcpy(buf[0..off], base[0..off]);
             return buf[0..off];
         }
@@ -386,60 +396,90 @@ fn configSnapshot(io: *PciIo) [baseline_dwords]u32 {
     return c;
 }
 
-fn findPmCap(io: *PciIo) ?u8 {
-    const cmd_status = cfgRead32(io, 0x04) orelse return null;
-    if (cmd_status == 0xffff_ffff) return null;
+fn findPmCap(io: *PciIo) PmCapScan {
+    const cmd_status = cfgRead32(io, 0x04) orelse return .failed;
+    if (cmd_status == 0xffff_ffff) return .failed;
     const status: u16 = @truncate(cmd_status >> 16);
-    if (status & 0x0010 == 0) return null;
-    const cap_ptr = cfgRead32(io, 0x34) orelse return null;
-    if (cap_ptr == 0xffff_ffff) return null;
+    if (status & 0x0010 == 0) return .absent;
+    const cap_ptr = cfgRead32(io, 0x34) orelse return .failed;
+    if (cap_ptr == 0xffff_ffff) return .failed;
     var offset: u8 = @truncate(cap_ptr);
+    if (offset == 0) return .failed;
     var seen: u64 = 0;
     var step: usize = 0;
     while (step < 48) : (step += 1) {
-        if (offset == 0) break;
-        if (offset < 0x40 or offset > 0xfc or (offset & 3) != 0) return null;
+        if (offset == 0) return .absent;
+        if (offset < 0x40 or offset > 0xfc or (offset & 3) != 0) return .failed;
         const bit = @as(u64, 1) << @intCast(offset / 4);
-        if (seen & bit != 0) return null;
+        if (seen & bit != 0) return .failed;
         seen |= bit;
-        const header = cfgRead32(io, offset) orelse return null;
-        if (header == 0xffff_ffff) return null;
-        if (@as(u8, @truncate(header)) == cap_id_pm) return offset;
+        const header = cfgRead32(io, offset) orelse return .failed;
+        if (header == 0xffff_ffff) return .failed;
+        if (@as(u8, @truncate(header)) == cap_id_pm) return .{ .found = offset };
         offset = @truncate(header >> 8);
     }
-    return null;
+    return .failed;
 }
 
-fn pmcsrRead(io: *PciIo, cap: u8) u16 {
+fn pmcsrRead(io: *PciIo, cap: u8) ?u16 {
     return cfgRead16(io, @as(u32, cap) + 4);
 }
 
 fn pmcsrForceD0(io: *PciIo, cap: u8) bool {
-    const cur = pmcsrRead(io, cap);
+    const cur = pmcsrRead(io, cap) orelse return false;
     if (cur & 0x3 == 0) return true;
     if (!cfgWrite16(io, @as(u32, cap) + 4, cur & ~@as(u16, 0x3))) return false;
     if (bootServices()) |bs| bs.stall(stall_d0_us) catch {};
-    return pmcsrRead(io, cap) & 0x3 == 0;
+    if (dry_run.active) {
+        logLine("PM: dry-run - planned PMCSR write logged; D0 read-back skipped");
+        return true;
+    }
+    const rb = pmcsrRead(io, cap) orelse return false;
+    return rb & 0x3 == 0;
 }
 
 pub fn pm_preflight(io: *PciIo) ?PmEntry {
-    const cap = findPmCap(io) orelse {
-        logLine("PM: no power-management capability - D-state not evaluable");
-        return .{ .cap = null, .pmcsr = 0, .warm = false };
+    const cap = switch (findPmCap(io)) {
+        .found => |off| off,
+        .absent => {
+            logLine("PM: no power-management capability - D-state not evaluable");
+            return .{ .cap = null, .pmcsr = 0, .warm = false };
+        },
+        .failed => {
+            logLine("PM: config unreadable or capability list corrupt");
+            return null;
+        },
     };
-    const before = pmcsrRead(io, cap);
+    const before = pmcsrRead(io, cap) orelse {
+        logLine("PM: PMCSR read failed");
+        return null;
+    };
     const warm = before & 0x3 != 0;
     logFmt("PM: entry PMCSR=0x{x:0>4} state=D{d} (cap@0x{x:0>2})", .{ before, before & 0x3, cap });
     if (warm) {
         logLine("PM: WARM ENTRY (resume/fast-startup handoff, not a POST): the previous session's device context is still in this function; the unlock may not survive the Windows handoff");
     }
-    const after_cur = pmcsrRead(io, cap);
+    const after_cur = pmcsrRead(io, cap) orelse {
+        logLine("PM: PMCSR read failed");
+        return null;
+    };
     if (!pmcsrForceD0(io, cap)) {
-        const rb = pmcsrRead(io, cap);
-        logFmt("PM: D0 request did NOT stick (PMCSR 0x{x:0>4} -> 0x{x:0>4}, state=D{d})", .{ after_cur, rb, rb & 0x3 });
+        if (pmcsrRead(io, cap)) |rb| {
+            logFmt("PM: D0 request did NOT stick (PMCSR 0x{x:0>4} -> 0x{x:0>4}, state=D{d})", .{ after_cur, rb, rb & 0x3 });
+        } else {
+            logLine("PM: D0 request did NOT stick (PMCSR read failed)");
+        }
         return null;
     }
-    logFmt("PM: D0 verified (PMCSR=0x{x:0>4})", .{pmcsrRead(io, cap)});
+    if (dry_run.active) {
+        logLine("PM: dry-run - D0 read-back skipped (writes intercepted)");
+    } else {
+        const verified = pmcsrRead(io, cap) orelse {
+            logLine("PM: D0 read-back failed");
+            return null;
+        };
+        logFmt("PM: D0 verified (PMCSR=0x{x:0>4})", .{verified});
+    }
     return .{ .cap = cap, .pmcsr = before, .warm = warm };
 }
 
@@ -468,6 +508,24 @@ fn disconnectLogged(handle: Handle, kind: []const u8, before: usize) void {
     };
     const after = openCount(handle);
     logFmt("{s} disconnect status SUCCESS protocols {d} -> {d}", .{ kind, before, after });
+}
+
+fn reconnectLogged(handle: Handle, kind: []const u8) void {
+    const bs = bootServices() orelse {
+        logFmt("{s} reconnect status boot-services-missing", .{kind});
+        return;
+    };
+    bs.connectController(handle, null, null, true) catch |err| {
+        logFmt("{s} reconnect status {s}", .{ kind, @errorName(err) });
+        return;
+    };
+    logFmt("{s} reconnect status SUCCESS", .{kind});
+}
+
+fn reconnectDropped(pci_handle: Handle, gops: []const Handle, pci_disconnected: bool) void {
+    var i: usize = 0;
+    while (i < gops.len) : (i += 1) reconnectLogged(gops[i], "GOP");
+    if (pci_disconnected) reconnectLogged(pci_handle, "PCI");
 }
 
 pub fn detach_and_claim(pci_handle: Handle) ?Claim {
@@ -529,6 +587,10 @@ pub fn detach_and_claim_opts(pci_handle: Handle, opts: ClaimOpts) ?Claim {
         break :blk true;
     };
 
+    var dropped_gops: [handle_cap]Handle = undefined;
+    var dropped_gop_n: usize = 0;
+    var pci_disconnected = false;
+
     if (opts.disconnect) {
         if (gop_n) |n| {
             var i: usize = 0;
@@ -544,6 +606,8 @@ pub fn detach_and_claim_opts(pci_handle: Handle, opts: ClaimOpts) ?Claim {
                 // Mute is logged only: this tree has no file logger, and ConOut is the operator's remaining view after GOP Stop().
                 logLine("console mirror MUTED until reconnect");
                 disconnectLogged(gop, "GOP", before);
+                dropped_gops[dropped_gop_n] = gop;
+                dropped_gop_n += 1;
             }
         } else {
             logLine("no GOP handles (headless?) - console stages skipped");
@@ -552,6 +616,7 @@ pub fn detach_and_claim_opts(pci_handle: Handle, opts: ClaimOpts) ?Claim {
         log_handle_inventory("PRE-DISCONNECT", pci_handle);
         const before = openCount(pci_handle);
         disconnectLogged(pci_handle, "PCI", before);
+        pci_disconnected = true;
         log_handle_inventory("POST-DISCONNECT", pci_handle);
         logDisplayTopology(pci_handle);
     }
@@ -574,6 +639,15 @@ pub fn detach_and_claim_opts(pci_handle: Handle, opts: ClaimOpts) ?Claim {
             log_handle_inventory("CLAIM-BLOCKERS", pci_handle);
             logLine("claim-first verdict: the untouched stack BLOCKS the claim - blockers above; disconnecting was the legacy workaround for exactly these holders");
         }
+        if (opts.disconnect) {
+            reconnectDropped(pci_handle, dropped_gops[0..dropped_gop_n], pci_disconnected);
+            last_claim = .{
+                .baseline = @splat(0),
+                .initial_attrs = initial_attrs,
+                .target_gop_seen = target_gop_seen,
+                .rebuild_allowed = opts.disconnect,
+            };
+        }
         return null;
     };
     logLine("PciIo EXCLUSIVE claimed");
@@ -583,16 +657,46 @@ pub fn detach_and_claim_opts(pci_handle: Handle, opts: ClaimOpts) ?Claim {
 
     if (opts.enable_command) {
         const st = attributesEnable(io, attr_io_mem_bme);
-        const cmd = cfgRead16(io, pci_command);
+        const cmd = cfgRead16(io, pci_command) orelse {
+            logLine("PCI COMMAND read failed after Attributes(Enable)");
+            reconnectDropped(pci_handle, dropped_gops[0..dropped_gop_n], pci_disconnected);
+            last_claim = .{
+                .baseline = configSnapshot(io),
+                .initial_attrs = initial_attrs,
+                .target_gop_seen = target_gop_seen,
+                .rebuild_allowed = opts.disconnect,
+            };
+            return null;
+        };
         logFmt("Attributes(Enable 0x0700) status={s} cmd=0x{x:0>4}", .{ @tagName(st), cmd });
         if (cmd & cmd_io_mem_bme != cmd_io_mem_bme) {
             logFmt("Attributes(Enable) no-op (cmd=0x{x:0>4}) - raw COMMAND write", .{cmd});
             _ = cfgWrite16(io, pci_command, cmd | cmd_io_mem_bme);
-            const cmd2 = cfgRead16(io, pci_command);
+            const cmd2 = cfgRead16(io, pci_command) orelse {
+                logLine("PCI COMMAND read failed after raw COMMAND write");
+                reconnectDropped(pci_handle, dropped_gops[0..dropped_gop_n], pci_disconnected);
+                last_claim = .{
+                    .baseline = configSnapshot(io),
+                    .initial_attrs = initial_attrs,
+                    .target_gop_seen = target_gop_seen,
+                    .rebuild_allowed = opts.disconnect,
+                };
+                return null;
+            };
             logFmt("raw COMMAND write result cmd=0x{x:0>4}", .{cmd2});
         }
     } else {
-        const cmd = cfgRead16(io, pci_command);
+        const cmd = cfgRead16(io, pci_command) orelse {
+            logLine("PCI COMMAND read failed (COMMAND writes held out)");
+            reconnectDropped(pci_handle, dropped_gops[0..dropped_gop_n], pci_disconnected);
+            last_claim = .{
+                .baseline = configSnapshot(io),
+                .initial_attrs = initial_attrs,
+                .target_gop_seen = target_gop_seen,
+                .rebuild_allowed = opts.disconnect,
+            };
+            return null;
+        };
         logFmt("endpoint COMMAND writes held OUT (ablation) - cmd stays 0x{x:0>4}", .{cmd});
     }
 
@@ -609,6 +713,13 @@ pub fn detach_and_claim_opts(pci_handle: Handle, opts: ClaimOpts) ?Claim {
             logLine("PCI command MEMORY bit did not stick - expected under dry-run (writes intercepted); continuing the orchestration check");
         } else {
             logLine("PCI command MEMORY bit did not stick after both enable paths");
+            reconnectDropped(pci_handle, dropped_gops[0..dropped_gop_n], pci_disconnected);
+            last_claim = .{
+                .baseline = baseline,
+                .initial_attrs = initial_attrs,
+                .target_gop_seen = target_gop_seen,
+                .rebuild_allowed = opts.disconnect,
+            };
             return null;
         }
     }
@@ -640,7 +751,10 @@ pub fn restore_vga(io: *PciIo, initial_attrs: ?u64) void {
     }
     const st = attributesEnable(io, vga);
     logFmt("VGA-RESTORE: VGA attributes 0x{x} Enable={s}", .{ vga, @tagName(st) });
-    const cmd = cfgRead16(io, pci_command);
+    const cmd = cfgRead16(io, pci_command) orelse {
+        logLine("VGA-RESTORE: WARNING command read failed");
+        return;
+    };
     if (cmd & cmd_mem == 0) {
         logFmt("VGA-RESTORE: WARNING command=0x{x:0>4} - MEMORY decode off", .{cmd});
     }
