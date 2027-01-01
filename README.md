@@ -56,6 +56,7 @@ That project is GPL-2.0-only and so is this one. Keep the credit.
 | Hash-verified assets (`\manifest.sha256`) | **working** |
 | Dry-run mode (`\dry-run.txt`), log to stick (`\scorpions-cuda.log`) | **working** |
 | Mock-GPU mode (`\mock-gpu.txt`) — synthetic card for no-hardware shakedown | **working, QEMU-verified** |
+| Native sim harness (`zig build sim` + `zig build run-sim -- tu104-dryrun-m1`) | **working, `SIM EXIT: OK`** |
 | Secondary Bus Reset fallback (`\tx-sbr-on-fail.txt`) — opt-in bridge reset if a stage fails and the GPU goes unresponsive | **working, untested on hardware** |
 | **M1 — tx_detach (driver detach + exclusive claim)** | **ported, untested on hardware** |
 | **M2 — tx_fwsec (FWSEC ignition + WPR2 scrubber)** | **ported, untested on hardware** |
@@ -75,6 +76,36 @@ Because every write stage sits behind the safety gates, nothing on your
 card changes while the stick is disarmed. The fail-safe posture is about not
 stranding you and not touching your disks — see
 [Fail-safe design](#fail-safe-design).
+
+### Pre-silicon audit
+
+Before any hardware run, the current source has had an external code-quality
+review pass against upstream that caught and fixed real blockers without
+touching a card:
+
+- **M3 asset filenames** — the orchestrator opened `\booter_<F>.bin`,
+  `\gsp_boot_<F>.bin` and `\v67_<F>.bin`; the bundle actually has
+  `\booter_load_<F>.bin`, `\gsp_boot_desc_<F>.bin` and
+  `\v67-<F>-four-plm.bin` (trap 11: the v67 silent fallthrough meant M3
+  would have "succeeded" without unlocking anything).
+- **M3 fwimage buffer** — 256 KiB BSS vs ~29 MiB real firmware; bumped to
+  48 MiB.
+- **M3 radix DMA cap** — 512 KiB `RADIX_CAP` vs ~30.5 MiB needed for a
+  tu10x fwimage; lifted to 64 MiB (upstream has no cap).
+- **M2 small-WPR heap** — request was `0xF000` instead of `0xF0000` (10×
+  too small); corrected against upstream.
+- **Mock-GPU BAR0** — scratch was 1 MiB but live register offsets sit
+  above it, so seeded FB/WPR2/fuse values never landed and any M2+ sim
+  scenario would have failed before code ran.
+- **Fail-open safety paths** — `cardlist`, `files`, `manifest`, `safety`
+  and `dry_run` treated every file-read error as "absent", so a transient
+  USB glitch could silently disable a safety layer. Replaced with explicit
+  absent-vs-error distinction.
+- Plus the FWSEC WPR2-cold precondition, the sim stdout garbling on
+  redirect, the scrubber signature-DMEM bounds check, and several
+  Zig 0.17.1 API drift spots.
+
+Zero hardware runs. Details in the commit log from `c194977` onwards.
 
 ---
 
@@ -712,6 +743,23 @@ That reads the key from `-KeyFolder`, signs a temporary copy, and writes
 ---
 
 ## Testing
+
+### Native sim
+
+```bash
+zig build sim                           # builds the native exe
+zig build run-sim -- tu104-dryrun-m1    # runs the M1 dry-run scenario
+```
+
+The sim compiles every module with `build_options.sim = true`, which swaps
+the UEFI console/PCI/file backends for in-process mocks while leaving the
+stage bodies byte-for-byte identical to the UEFI build. `tu104-dryrun-m1`
+seeds a synthetic `10de:1e89` tu10x card, 15 files on a mock stick,
+hashes assets at scenario-build time so the manifest matches, and walks
+the whole chain through `chain.startOs`. `SIM EXIT: OK` means every gate
+held and zero cfg/BAR writes reached a (still non-existent) card.
+
+### QEMU
 
 [`qemu/run-qemu.sh`](qemu/run-qemu.sh) boots an ESP tree under QEMU + OVMF and
 prints the serial console with the firmware's ANSI noise stripped.
