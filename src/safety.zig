@@ -233,10 +233,21 @@ pub const AbortReason = enum { timeout, key_pressed, no_console };
 pub fn abortWindow(secs: usize) AbortReason {
     const bs = uefi.system_table.boot_services orelse return .no_console;
     const con = uefi.system_table.con_in orelse return .no_console;
-    con.reset(false) catch {};
+    // A failed reset means the console is flaky: treat it the same way as a
+    // missing console - hold, never timeout-proceed.
+    con.reset(false) catch return .no_console;
     var ticks: usize = secs * 10;
     while (ticks > 0) : (ticks -= 1) {
-        if (con.readKeyStroke()) |_| return .key_pressed else |_| {}
+        if (con.readKeyStroke()) |_| {
+            return .key_pressed;
+        } else |err| switch (err) {
+            // NotReady is the only "no key yet, keep polling" status. Any
+            // other readKeyStroke error (DeviceError, Unsupported, ...) means
+            // the operator cannot abort; fail closed to .no_console rather
+            // than running out the window and returning .timeout.
+            error.NotReady => {},
+            else => return .no_console,
+        }
         bs.stall(100_000) catch return .no_console;
     }
     return .timeout;

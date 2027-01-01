@@ -345,13 +345,15 @@ fn maybePublishWpr2AfterFwsecStart(off: u64, value: u32) void {
 // ---------------------------------------------------------------------------
 
 pub fn barRead32(off: u64) u32 {
-    if (off + 4 > mock_bar0.len) return 0;
+    // Compare in u64 BEFORE the cast: `off + 4` would wrap for off near u64
+    // max, leaving the cast to index past the 16 MiB mock scratch.
+    if (off > mock_bar0.len - 4) return 0;
     const o: usize = @intCast(off);
     return std.mem.readInt(u32, @ptrCast(mock_bar0[o..].ptr), .little);
 }
 
 pub fn barWrite32(off: u64, value: u32) void {
-    if (off + 4 > mock_bar0.len) return;
+    if (off > mock_bar0.len - 4) return;
     const o: usize = @intCast(off);
     std.mem.writeInt(u32, @ptrCast(mock_bar0[o..].ptr), value, .little);
     logWrite(off, value);
