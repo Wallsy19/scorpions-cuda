@@ -19,7 +19,7 @@
 //
 // MEM-CAP: booter bundle 262144 bytes BSS; gsp image 262144; gsp boot desc
 // 4096; wpr meta 16384; v67 payload 64000 (0xfa00); radix DMA capped at
-// 512 KiB.
+// 64 MiB (was 512 KiB; see RADIX_CAP for why).
 
 const std = @import("std");
 const uefi = std.os.uefi;
@@ -414,6 +414,10 @@ pub fn load_booter(bundle: []const u8, family_name: []const u8) TxError!struct {
             return TxError.EInval;
         }
     }
+    if (hdr.data_off > hdr.patch_loc or @as(u64, hdr.patch_loc) + hdr.sig_bytes > @as(u64, hdr.data_off) + hdr.data_size) {
+        logLine("Booter: signature DMEM range inconsistent");
+        return TxError.EInval;
+    }
     // Per-family pins.
     const Pins = struct { img: u32, patch: u32, ucode: u32, engine: u32, nsigs: u32, per_sig: u32 };
     const pins: Pins = if (std.mem.eql(u8, family_name, "ga102"))
@@ -788,8 +792,13 @@ fn portal_audit(gpu: TxGpu, hdr: *const BooterHdr, image: []const u8, p: *const 
     const dmem = image[hdr.data_off .. hdr.data_off + hdr.data_size];
     h = 0x811c_9dc5;
     ok = true;
+    // Bound the 64-dword (256 B) DMEM window to what the DMEM segment
+    // actually holds: a bundle with data_size < 256 (data_size == 0 passes
+    // the %256 range check in load_booter) would otherwise make
+    // le32(dmem, ...) read past the slice.
+    const dmem_dwords: u32 = @min(@as(u32, 64), @as(u32, @intCast(dmem.len / 4)));
     var ww: u32 = 0;
-    while (ww < 64) : (ww += 1) {
+    while (ww < dmem_dwords) : (ww += 1) {
         gpu.write32(base + DMEMC, ww * 4);
         const v = gpu.read32(base + DMEMD) catch 0xffff_ffff;
         const want = le32(dmem, ww * 4);
@@ -1216,16 +1225,17 @@ pub fn stage(gpu: pci.Gpu, armed: bool, family_name: []const u8) Outcome {
     }
     @memcpy(booter_image_store[0..loaded.image.len], loaded.image);
     const booter_image = booter_image_store[0..loaded.image.len];
-    if (hdr.ucode_id == 0 or hdr.ucode_id > 16) {
-        logFmt("booter ucode_id {d} out of fuse-table range", .{hdr.ucode_id});
-        return .failed;
-    }
-    const fuse_table: u32 = if (family.isTuring(family_name)) 0x0082_4140 else 0x0082_4140;
-    const fuse_raw = tg.read32(fuse_table + (hdr.ucode_id - 1) * 4) catch |e| {
-        logFmt("fuse read failed ({s})", .{@errorName(e)});
-        return .failed;
+    // Upstream tx.rs:2300-2305: Turing BOOT_DIRECT bundles carry ONE signature
+    // (SIG_PROD, 16B AES), so fuse_ver is pinned to 0 and the fuse-table read
+    // is skipped. Only the GA10x/Ada two-slot layout indexes by fuse version
+    // and so needs the 0x0082_4140 read. ucode_id bound already checked above.
+    const version: u32 = if (hdr.num_sigs == 1) 0 else blk: {
+        const fuse_raw = tg.read32(0x0082_4140 + (hdr.ucode_id - 1) * 4) catch |e| {
+            logFmt("fuse read failed ({s})", .{@errorName(e)});
+            return .failed;
+        };
+        break :blk fuseVersion(fuse_raw);
     };
-    const version = fuseVersion(fuse_raw);
     booter_patch_stock(booter_image, &hdr, loaded.sigs, version) catch |e| {
         logFmt("booter_patch_stock failed ({s})", .{@errorName(e)});
         return .failed;
