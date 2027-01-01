@@ -18,9 +18,31 @@ const console = @import("console.zig");
 /// Single source of truth. Set by the orchestrator; read by every write path.
 pub var active: bool = false;
 
+var loaded: bool = false;
+
 /// True when \dry-run.txt exists on the boot volume. Content is not read.
 pub fn requested() bool {
-    return files.existsOnBoot(files.utf16("\\dry-run.txt"));
+    load();
+    return active;
+}
+
+/// Resolve the marker once and store it in `active`. Idempotent so the
+/// orchestrator can call it defensively alongside the other supplement loads.
+pub fn load() void {
+    if (loaded) return;
+    loaded = true;
+    const path = files.utf16("\\dry-run.txt");
+    const root = files.bootRoot() orelse {
+        active = true;
+        return;
+    };
+    defer root.close() catch {};
+    const file = root.open(path, .read, .{}) catch |err| {
+        active = err != error.NotFound;
+        return;
+    };
+    file.close() catch {};
+    active = true;
 }
 
 /// One-line status for the orchestrator. Print before the safety-gate lines

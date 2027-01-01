@@ -9,6 +9,10 @@
 const std = @import("std");
 const scenarios = @import("sim/scenarios.zig");
 
+var stdout_buf: [1024]u8 = undefined;
+var stdout_writer: std.Io.File.Writer = undefined;
+var stdout_writer_ready: bool = false;
+
 pub fn main(init: std.process.Init) u8 {
     var it = std.process.Args.Iterator.initAllocator(init.minimal.args, init.gpa) catch {
         writeOut(init, "SIM EXIT: ASSERT-FAIL: could not parse argv\n");
@@ -53,8 +57,10 @@ fn printReport(init: std.process.Init, report: scenarios.Report) void {
 }
 
 fn writeOut(init: std.process.Init, text: []const u8) void {
-    var writer_buf: [1024]u8 = undefined;
-    var w = std.Io.File.stdout().writer(init.io, &writer_buf);
-    w.interface.writeAll(text) catch {};
-    w.interface.flush() catch {};
+    if (!stdout_writer_ready) {
+        stdout_writer = std.Io.File.stdout().writerStreaming(init.io, &stdout_buf);
+        stdout_writer_ready = true;
+    }
+    stdout_writer.interface.writeAll(text) catch {};
+    stdout_writer.interface.flush() catch {};
 }
