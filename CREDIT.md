@@ -23,4 +23,8 @@ Boot certificate. The matching private key is not in this repository.
   an out-of-bounds DMEM read in the audit loop, a missing signature-range
   check in the booter loader, a dead-code fuse-table branch, and a stale
   buffer-cap comment (findings F1–F4). Review and defensive hardening only; no
-  changes to the unlock path itself.
+  changes to the unlock path itself. Also contributed the Rebar-style operator
+  confirmation menu (`src/logo.zig`, the `confirmMenu` safety gate in
+  `src/safety.zig`, and its sim keystroke harness): an active ENTER / N / R
+  prompt that replaces the passive countdown and fails closed when no choice
+  is made.

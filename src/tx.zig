@@ -155,7 +155,25 @@ pub fn run(gpus: []const pci.Gpu) usize {
             continue;
         }
         if (gate3 == .hold) continue;
-        if (safety.countdownOk(5) == .hold) continue;
+        // Active confirmation menu replaces the passive countdown: nothing
+        // runs on inaction. Only an explicit ENTER proceeds to the stages;
+        // N, R and a missing/erroring console all skip the card untouched.
+        // N starts the OS at once, without asking for any further card.
+        switch (safety.confirmMenu(arm)) {
+            .run => {},
+            .normal => {
+                console.printLine("TX: card not touched, operator started as usual");
+                return completed;
+            },
+            .report => {
+                console.printLine("TX: card not touched, report-only choice");
+                continue;
+            },
+            .no_console => {
+                console.printLine("TX: card not touched, no operator confirmation");
+                continue;
+            },
+        }
 
         // M2/M3: the write stages, each gated on the previous one actually
         // running. Any `.skipped` or `.failed` aborts the card's transaction

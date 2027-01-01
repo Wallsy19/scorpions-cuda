@@ -137,6 +137,10 @@ fn runTu104DryrunM1() !Report {
         // serve the seeded TU104 state. Wrappers still prefer dry-run over
         // any remaining mock path.
         mock_gpu.active = false;
+        // The confirmation menu now blocks for a real choice. Seed ENTER so
+        // this dry-run scenario takes the .run branch and the M1 gated writes
+        // are still exercised. Scenarios for the N/R branches seed those keys.
+        sim_bs.seedKey(0x0d, 0);
         _ = tx.run(gpus[0..n]);
     }
 

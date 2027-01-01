@@ -47,6 +47,20 @@ var boot_services: BootServices = undefined;
 var runtime_services: RuntimeServices = undefined;
 var system_table: SystemTable = undefined;
 var con_in: SimpleTextInput = undefined;
+// Injected keystrokes for the confirmation menu. Empty by default, so a
+// scenario that seeds nothing behaves as "no key" (the menu holds). A
+// scenario seeds ENTER/N/R to drive the menu's branch under test.
+var key_queue: [8]uefi.protocol.SimpleTextInputEx.Key.Input = undefined;
+var key_len: usize = 0;
+
+/// Queue one keystroke for the next conReadKey calls (FIFO). unicode_char
+/// 0x0d is ENTER; 'n'/'r' select the other menu branches.
+pub fn seedKey(unicode_char: u16, scan_code: u16) void {
+    if (key_len < key_queue.len) {
+        key_queue[key_len] = .{ .scan_code = scan_code, .unicode_char = unicode_char };
+        key_len += 1;
+    }
+}
 var loaded_image: LoadedImage = undefined;
 var stick_fs: SimpleFileSystem = undefined;
 var nvme_fs: SimpleFileSystem = undefined;
@@ -252,6 +266,7 @@ fn initTables() void {
         ._read_key_stroke = conReadKey,
         .wait_for_key = undefined,
     };
+    key_len = 0;
     loaded_image = .{
         .revision = 0x1000,
         .parent_handle = imageHandle(),
@@ -356,8 +371,13 @@ fn initTables() void {
 fn conReset(_: *SimpleTextInput, _: bool) callconv(uefi.cc) Status {
     return .success;
 }
-fn conReadKey(_: *SimpleTextInput, _: *uefi.protocol.SimpleTextInputEx.Key.Input) callconv(uefi.cc) Status {
-    return .not_ready;
+fn conReadKey(_: *SimpleTextInput, out: *uefi.protocol.SimpleTextInputEx.Key.Input) callconv(uefi.cc) Status {
+    if (key_len == 0) return .not_ready;
+    out.* = key_queue[0];
+    var i: usize = 1;
+    while (i < key_len) : (i += 1) key_queue[i - 1] = key_queue[i];
+    key_len -= 1;
+    return .success;
 }
 fn liUnload(_: *LoadedImage, _: Handle) callconv(uefi.cc) Status {
     return .success;

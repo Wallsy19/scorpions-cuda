@@ -28,9 +28,11 @@
 //                 Content is not read: presence alone is the arm. The legacy
 //                 \i_know_what_i_am_doing.txt, if present, counts as all four.
 //                 any_armed is true when at least one stage is armed.
-//   4. COUNTDOWN  5-second any-key abort window, only after the above pass
-//                 and only when any_armed. A missing console is treated as
-//                 abort, not green-light.
+//   4. MENU       Active confirmation (confirmMenu), only after the above
+//                 pass and only when any_armed. ENTER runs the armed stages,
+//                 N starts the OS untouched, R is report-only. Nothing runs
+//                 on inaction; a missing console fails closed, never to run.
+//                 (countdownOk, the old passive window, is kept as legacy.)
 //
 // \dry-run.txt is not a fifth gate. When present it is reported before the
 // arm-file lines; an arm file is still required.
@@ -48,6 +50,7 @@ const uefi = std.os.uefi;
 const pci = @import("pci.zig");
 const files = @import("files.zig");
 const console = @import("console.zig");
+const logo = @import("logo.zig");
 const reg = @import("reg.zig");
 const dry_run = @import("dry_run.zig");
 const manifest = @import("manifest.zig");
@@ -371,6 +374,100 @@ pub fn countdownOk(secs: usize) Gate {
             console.printLine("SAFETY: no console input available, cannot confirm abort window - hold");
             return .hold;
         },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Active confirmation menu (replaces the passive countdown for the write
+// path). Unlike countdownOk, NOTHING proceeds on inaction: the menu blocks
+// until the operator presses ENTER (run), N (start as usual) or R (report
+// only). A missing console fails closed to .no_console, never to run. This
+// mirrors Scorpions Rebar's menu so both projects confirm the same way.
+// ---------------------------------------------------------------------------
+
+pub const Choice = enum { run, normal, report, no_console };
+
+/// Writes the menu's lines: from `cell` down on the drawn screen, or one after
+/// the other where there is none. The log gets the same text either way.
+const MenuText = struct {
+    cell: ?logo.Cell,
+
+    fn line(self: *MenuText, color: Color, text: []const u8) void {
+        self.key("", color, text);
+    }
+
+    /// `name` in yellow, then what it does.
+    fn key(self: *MenuText, name: []const u8, color: Color, text: []const u8) void {
+        if (self.cell) |*c| {
+            logo.moveTo(c.*);
+            c.row += 1;
+            if (name.len > 0) {
+                logo.paint(.yellow);
+                console.print(name);
+            }
+            logo.paint(color);
+        } else console.print(name);
+        console.printLine(text);
+        if (self.cell != null) logo.paint(.lightgray);
+    }
+};
+const Color = uefi.protocol.SimpleTextOutput.Attribute.ForegroundColor;
+
+/// Print the armed-stage summary and the three key options.
+fn printMenu(arm: ArmState, cell: ?logo.Cell) void {
+    var m: MenuText = .{ .cell = cell };
+    m.line(.lightgray, "");
+    m.line(.lightgray, "Armed stages to run on this card:");
+    m.line(.lightgray, if (arm.m1) "  M1 detach   armed" else "  M1 detach   off");
+    m.line(.lightgray, if (arm.m2_fwsec) "  M2 fwsec    armed" else "  M2 fwsec    off");
+    m.line(.lightgray, if (arm.m2_portal) "  M2 portal   armed" else "  M2 portal   off");
+    if (arm.m3) m.line(.lightred, "  M3 booter   armed  - writes the card") else m.line(.lightgray, "  M3 booter   off");
+    m.line(.lightgray, "");
+    m.key("  [ENTER]", .white, "   run the armed stages");
+    m.key("  [N]", .white, "       do nothing, start as always");
+    m.key("  [R]", .white, "       report only; nothing is changed");
+    m.line(.lightgray, "");
+    m.line(.lightgray, "Waiting for your choice - nothing runs on its own.");
+}
+
+/// Fourth gate, active form. Blocks until the operator chooses. ENTER runs
+/// the armed stages; N starts the OS without touching the card; R is a
+/// report-only exit. Unrecognised keys are ignored and the menu keeps
+/// waiting. A firmware with no console input, or a console device error,
+/// returns .no_console so the absence of a human choice never green-lights
+/// a write.
+pub fn confirmMenu(arm: ArmState) Choice {
+    const bs = uefi.system_table.boot_services orelse return .no_console;
+    const con = uefi.system_table.con_in orelse return .no_console;
+    const cell = logo.open();
+    defer if (cell != null) logo.close();
+    printMenu(arm, cell);
+    con.reset(false) catch {};
+    while (true) {
+        if (con.readKeyStroke()) |key| {
+            const u = key.unicode_char;
+            // 0x0d CR / 0x0a LF: ENTER on either line ending.
+            if (u == 0x0d or u == 0x0a) {
+                console.printLine("SAFETY: operator chose ENTER - running the armed stages");
+                return .run;
+            }
+            if (u == 'n' or u == 'N') {
+                console.printLine("SAFETY: operator chose N - no GPU writes, starting as usual");
+                return .normal;
+            }
+            if (u == 'r' or u == 'R') {
+                console.printLine("SAFETY: operator chose R - report only, nothing changed");
+                return .report;
+            }
+            // Any other key: ignore and keep waiting.
+        } else |err| switch (err) {
+            error.NotReady => {}, // no key yet - keep polling
+            else => {
+                console.printLine("SAFETY: console read error - holding, no GPU writes");
+                return .no_console;
+            },
+        }
+        bs.stall(1_000) catch return .no_console; // 1 ms: a key acts at once
     }
 }
 
