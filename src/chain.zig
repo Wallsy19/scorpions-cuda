@@ -8,6 +8,7 @@ const std = @import("std");
 const uefi = std.os.uefi;
 const console = @import("console.zig");
 const pci = @import("pci.zig");
+const tx_detach = @import("tx_detach.zig");
 const files = @import("files.zig");
 const build_options = @import("build_options");
 
@@ -133,7 +134,20 @@ pub fn startOs() uefi.Status {
         console.printLine("CHAIN: firmware refused the chain-depth variable - generic fallback will be skipped");
     }
 
-    reconnect(bs);
+    // reconnect() re-binds every non-GPU PCI controller to undo the cascade a
+    // tx_detach disconnect leaves behind. It also re-binds the USB controller
+    // the boot stick lives on, which invalidates the log's boot-volume handle
+    // (bootRoot re-resolves it from LoadedImage.device_handle on every flush)
+    // and, when an upstream loader such as Rebar chained to us, disturbs the
+    // PCI layout that loader set up. When no detach claimed the card this boot
+    // there is nothing to undo, so skip it entirely: the stick's filesystem
+    // stays valid (the chain passes below can still write the log) and an
+    // upstream loader's work is left intact. Flush first regardless, so a
+    // reconnect that does run cannot swallow the log captured up to here.
+    console.flushToStick();
+    if (tx_detach.last_claim != null) {
+        reconnect(bs);
+    }
 
     const volumes = locateVolumes(bs) orelse {
         console.printLine("CHAIN: no filesystem volumes present - return to the firmware boot menu");
