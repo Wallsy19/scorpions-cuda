@@ -15,3 +15,12 @@ https://github.com/Wallsy19/scorpions-rebar
 
 The public certificate `secure-boot/scorpions-rebar.cer` is Wallsy's Secure
 Boot certificate. The matching private key is not in this repository.
+
+## Contributors
+
+- **AnarchyzR** — defensive correctness-and-safety review of the GPU-write
+  stages, focused on `tx_booter`. Found and fixed several input-handling bugs:
+  an out-of-bounds DMEM read in the audit loop, a missing signature-range
+  check in the booter loader, a dead-code fuse-table branch, and a stale
+  buffer-cap comment (findings F1–F4). Review and defensive hardening only; no
+  changes to the unlock path itself.
