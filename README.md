@@ -220,6 +220,7 @@ part that is finished and tested.
 Four passes, in order. The first that starts an image wins.
 
 **Pass 0 — operator pin.** If `\chain-target.txt` exists on the volume this
+program was started from, its first non-empty, non-`#**Pass 0 — operator pin.** If `\chain-target.txt` exists on the volume this
 program was started from, its first non-empty, non-`#` line is the target path
 (must begin with `\`, plain ASCII, ≤ 240 characters). That path is then tried
 on every volume. A stale or malformed pin never strands you: it logs and falls
@@ -689,6 +690,12 @@ zig test src/family.zig
 
 ---
 
+## Developer workflow
+
+- Offline simulator: `zig build sim` builds the native `sim` binary; run `zig-out/bin/sim tu104-dryrun-m1` or `zig build run-sim -- tu104-dryrun-m1`. See [`tools/README-sim.md`](tools/README-sim.md).
+
+---
+
 ## Sign
 
 This repository holds only the **public** certificate
@@ -738,4 +745,3 @@ GPL-2.0-only. Derived from
 [physicsdolphin/nv-uefi-unlocker](https://github.com/physicsdolphin/nv-uefi-unlocker)
 and the later Extra fps / nv-uefi work. See [CREDIT.md](CREDIT.md) and keep that
 credit, and the upstream credits named by that project, in every copy.
-

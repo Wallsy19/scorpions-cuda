@@ -1,3 +1,4 @@
+
 // SPDX-License-Identifier: GPL-2.0-only
 //
 // Scorpions CUDA — Zig rewrite derived from physicsdolphin/nv-uefi-unlocker (GPL-2.0).
@@ -7,6 +8,7 @@
 const std = @import("std");
 const uefi = std.os.uefi;
 const files = @import("files.zig");
+const build_options = @import("build_options");
 
 /// Rolling capture of every byte passed to `print`. BSS only; no allocator.
 var log_buf: [65536]u8 = @splat(0);
@@ -50,11 +52,19 @@ fn emit(text: []const u8) void {
 }
 
 pub fn print(text: []const u8) void {
+    if (comptime build_options.sim) {
+        @import("sim/console.zig").print(text);
+        return;
+    }
     if (log_capture) appendLog(text);
     emit(text);
 }
 
 pub fn printLine(text: []const u8) void {
+    if (comptime build_options.sim) {
+        @import("sim/console.zig").printLine(text);
+        return;
+    }
     print(text);
     print("\r\n");
 }
@@ -64,6 +74,10 @@ pub fn printLine(text: []const u8) void {
 /// must never crash the boot. On success, one trailer line is printed to
 /// the console only (not mirrored into the buffer).
 pub fn flushToStick() void {
+    if (comptime build_options.sim) {
+        @import("sim/console.zig").flushToStick();
+        return;
+    }
     var file: ?*uefi.protocol.File = null;
     if (!files.openOrCreateOnBoot(files.utf16("\\scorpions-cuda.log"), &file)) return;
     const f = file orelse return;

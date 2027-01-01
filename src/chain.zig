@@ -9,6 +9,7 @@ const uefi = std.os.uefi;
 const console = @import("console.zig");
 const pci = @import("pci.zig");
 const files = @import("files.zig");
+const build_options = @import("build_options");
 
 const DevicePath = uefi.protocol.DevicePath;
 const SimpleFileSystem = uefi.protocol.SimpleFileSystem;
@@ -102,6 +103,9 @@ fn setChainDepth(d: u8) bool {
 }
 
 pub fn startOs() uefi.Status {
+    if (comptime build_options.sim) {
+        @import("sim/bs.zig").markStartOsReached();
+    }
     const bs = uefi.system_table.boot_services orelse return .unsupported;
 
     // Fail-safe against chaining into ourselves. The own-volume fingerprint
@@ -228,6 +232,16 @@ pub fn startOs() uefi.Status {
 /// first pass comes up empty: on lazy Fast-Boot firmware the block-device
 /// bindings installed by `reconnect` may still be landing.
 fn locateVolumes(bs: *uefi.tables.BootServices) ?[]uefi.Handle {
+    if (comptime build_options.sim) {
+        if (@import("sim/bs.zig").locateHandleBuffer(.{ .by_protocol = &SimpleFileSystem.guid })) |v| {
+            if (v.len > 0) return v;
+        }
+        console.printLine("CHAIN: no filesystem on the first pass - 300 ms settle + retry");
+        bs.stall(300_000) catch {};
+        const retry = @import("sim/bs.zig").locateHandleBuffer(.{ .by_protocol = &SimpleFileSystem.guid }) orelse return null;
+        if (retry.len == 0) return null;
+        return retry;
+    }
     if (bs.locateHandleBuffer(.{ .by_protocol = &SimpleFileSystem.guid }) catch null) |v| {
         if (v.len > 0) return v;
         bs.freePool(@ptrCast(@alignCast(v.ptr))) catch {};
@@ -243,7 +257,12 @@ fn locateVolumes(bs: *uefi.tables.BootServices) ?[]uefi.Handle {
 }
 
 fn reconnect(bs: *uefi.tables.BootServices) void {
-    const handles = (bs.locateHandleBuffer(.{ .by_protocol = &@import("pci_io.zig").PciIo.guid }) catch return) orelse return;
+    const handles = blk: {
+        if (comptime build_options.sim) {
+            break :blk @import("sim/bs.zig").locateHandleBuffer(.{ .by_protocol = &@import("pci_io.zig").PciIo.guid }) orelse return;
+        }
+        break :blk (bs.locateHandleBuffer(.{ .by_protocol = &@import("pci_io.zig").PciIo.guid }) catch return) orelse return;
+    };
     defer bs.freePool(@ptrCast(@alignCast(handles.ptr))) catch {};
     for (handles) |handle| {
         if (pci.isNvidiaDisplay(handle)) continue;
@@ -603,9 +622,17 @@ fn tryStart(bs: *uefi.tables.BootServices, handle: uefi.Handle, path: [*:0]const
     // Persist the log before LoadImage/StartImage: once the OS loader runs,
     // UEFI tears down our handles and a later flush cannot open the stick.
     console.flushToStick();
-    const image = bs.loadImage(false, uefi.handle, .{ .device_path = full }) catch {
-        console.printLine("CHAIN: LoadImage failed - control stays here, trying the next target");
-        return null;
+    const image = blk: {
+        if (comptime build_options.sim) {
+            break :blk @import("sim/bs.zig").loadImage(false, uefi.handle, .{ .device_path = full }) catch {
+                console.printLine("CHAIN: LoadImage failed - control stays here, trying the next target");
+                return null;
+            };
+        }
+        break :blk bs.loadImage(false, uefi.handle, .{ .device_path = full }) catch {
+            console.printLine("CHAIN: LoadImage failed - control stays here, trying the next target");
+            return null;
+        };
     };
     // Count this hand-off before it happens. If the image we are starting turns
     // out to be another copy of us, that instance reads the raised depth and
@@ -615,14 +642,23 @@ fn tryStart(bs: *uefi.tables.BootServices, handle: uefi.Handle, path: [*:0]const
     if (!setChainDepth(if (now == 255) 255 else now + 1)) {
         console.printLine("CHAIN: could not record chain depth - a nested copy would not see this hand-off");
     }
-    const started = bs.startImage(image) catch {
-        // Could not hand control over at all. Return null, not a status: a
-        // status is terminal to every caller and would end the chain here,
-        // stranding the user when later candidates and volumes are still
-        // untried. Give the image back first so the retry has its memory.
-        console.printLine("CHAIN: StartImage failed - trying the next target");
-        _ = bs.unloadImage(image) catch .success;
-        return null;
+    const started = blk: {
+        if (comptime build_options.sim) {
+            break :blk @import("sim/bs.zig").startImage(image) catch {
+                console.printLine("CHAIN: StartImage failed - trying the next target");
+                _ = bs.unloadImage(image) catch .success;
+                return null;
+            };
+        }
+        break :blk bs.startImage(image) catch {
+            // Could not hand control over at all. Return null, not a status: a
+            // status is terminal to every caller and would end the chain here,
+            // stranding the user when later candidates and volumes are still
+            // untried. Give the image back first so the retry has its memory.
+            console.printLine("CHAIN: StartImage failed - trying the next target");
+            _ = bs.unloadImage(image) catch .success;
+            return null;
+        };
     };
     // The loader ran and returned. That IS terminal: it had control and gave
     // it back, so its code is the chain's result.

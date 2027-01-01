@@ -10,6 +10,7 @@ const PciIo = @import("pci_io.zig").PciIo;
 const console = @import("console.zig");
 const family = @import("family.zig");
 const mock_gpu = @import("mock_gpu.zig");
+const build_options = @import("build_options");
 
 pub const nvidia: u16 = 0x10de;
 
@@ -24,6 +25,7 @@ pub const Gpu = struct {
 };
 
 pub fn findDisplays(out: []Gpu) usize {
+    if (comptime build_options.sim) return @import("sim/pci.zig").findDisplays(out);
     // Mock-GPU short-circuit: skip real PciIo probing entirely and inject one
     // synthetic card at BDF 0000:00:00.0 with the configured VID:DID. The
     // Zig wrappers on `mock_gpu.mock_pci_io` short-circuit on mock_gpu.active
@@ -99,6 +101,7 @@ pub fn findDisplays(out: []Gpu) usize {
 }
 
 pub fn isNvidiaDisplay(handle: uefi.Handle) bool {
+    if (comptime build_options.sim) return @import("sim/pci.zig").isNvidiaDisplay(handle);
     const bs = uefi.system_table.boot_services orelse return false;
     const pci = (bs.openProtocol(PciIo, handle, .{
         .get_protocol = .{ .agent = uefi.handle },

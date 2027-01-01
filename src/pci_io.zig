@@ -10,6 +10,7 @@ const Status = uefi.Status;
 const cc = uefi.cc;
 const dry_run = @import("dry_run.zig");
 const mock_gpu = @import("mock_gpu.zig");
+const build_options = @import("build_options");
 
 pub const PciIo = extern struct {
     poll_mem: *const anyopaque,
@@ -112,7 +113,12 @@ pub const PciIo = extern struct {
             return true;
         }
         var v: u32 = value;
-        return self.mem.write(self, .u32, bar, offset, 1, &v) == .success;
+        const ok = self.mem.write(self, .u32, bar, offset, 1, &v) == .success;
+        if (comptime build_options.sim) {
+            // Sim PciIo records the write inside its function pointer; the
+            // wrapper still returns the protocol status unchanged.
+        }
+        return ok;
     }
 
     pub fn cfgWrite16(self: *PciIo, offset: u32, value: u16) bool {

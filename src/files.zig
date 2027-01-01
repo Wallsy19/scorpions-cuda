@@ -7,8 +7,10 @@
 const std = @import("std");
 const uefi = std.os.uefi;
 const File = uefi.protocol.File;
+const build_options = @import("build_options");
 
 pub fn bootRoot() ?*File {
+    if (comptime build_options.sim) return @import("sim/files.zig").bootRoot();
     const bs = uefi.system_table.boot_services orelse return null;
     const loaded = (bs.openProtocol(uefi.protocol.LoadedImage, uefi.handle, .{
         .get_protocol = .{ .agent = uefi.handle },
@@ -21,12 +23,14 @@ pub fn bootRoot() ?*File {
 }
 
 pub fn existsOn(root: *File, path: [*:0]const u16) bool {
+    if (comptime build_options.sim) return @import("sim/files.zig").existsOn(root, path);
     const file = root.open(path, .read, .{}) catch return false;
     file.close() catch {};
     return true;
 }
 
 pub fn existsOnBoot(path: [*:0]const u16) bool {
+    if (comptime build_options.sim) return @import("sim/files.zig").existsOnBoot(path);
     const root = bootRoot() orelse return false;
     defer root.close() catch {};
     return existsOn(root, path);
@@ -38,6 +42,7 @@ pub fn existsOnBoot(path: [*:0]const u16) bool {
 /// buf.len bytes; a larger file is silently truncated (callers here only parse
 /// a short first line).
 pub fn readBoot(path: [*:0]const u16, buf: []u8) ?[]u8 {
+    if (comptime build_options.sim) return @import("sim/files.zig").readBoot(path, buf);
     const root = bootRoot() orelse return null;
     defer root.close() catch {};
     const f = root.open(path, .read, .{}) catch return null;
@@ -56,6 +61,7 @@ pub fn readBoot(path: [*:0]const u16, buf: []u8) ?[]u8 {
 /// `readBoot`, a file that would not fit is a failure: the caller must never
 /// hash or parse a truncated prefix.
 pub fn readBootAll(path: [*:0]const u16, buf: []u8) ?[]u8 {
+    if (comptime build_options.sim) return @import("sim/files.zig").readBootAll(path, buf);
     const root = bootRoot() orelse return null;
     defer root.close() catch {};
     const f = root.open(path, .read, .{}) catch return null;
@@ -83,6 +89,7 @@ pub fn readBootAll(path: [*:0]const u16, buf: []u8) ?[]u8 {
 /// Open mode is READ|WRITE|CREATE; attributes are 0 (not read-only).
 /// On failure `buf_out` is left null and the function returns false.
 pub fn openOrCreateOnBoot(path: [*:0]const u16, buf_out: *?*File) bool {
+    if (comptime build_options.sim) return @import("sim/files.zig").openOrCreateOnBoot(path, buf_out);
     buf_out.* = null;
     const root = bootRoot() orelse return false;
     defer root.close() catch {};
@@ -100,6 +107,7 @@ pub fn openOrCreateOnBoot(path: [*:0]const u16, buf_out: *?*File) bool {
 /// Write every byte of `bytes`. Returns false on any UEFI error or a
 /// zero-length write that would otherwise stall the loop.
 pub fn writeAll(file: *File, bytes: []const u8) bool {
+    if (comptime build_options.sim) return @import("sim/files.zig").writeAll(file, bytes);
     var rest = bytes;
     while (rest.len > 0) {
         const n = file.write(rest) catch return false;
@@ -114,6 +122,7 @@ pub fn writeAll(file: *File, bytes: []const u8) bool {
 /// without a matching buffer in BSS. Returns the 32-byte digest, or null on
 /// any UEFI I/O error.
 pub fn sha256BootFile(path: [*:0]const u16) ?[32]u8 {
+    if (comptime build_options.sim) return @import("sim/files.zig").sha256BootFile(path);
     const root = bootRoot() orelse return null;
     defer root.close() catch {};
     const f = root.open(path, .read, .{}) catch return null;
