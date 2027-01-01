@@ -99,6 +99,52 @@ pub fn report() void {
     console.printLine("MANIFEST: absent, hash checks required");
 }
 
+/// Verify a boot-volume file against the manifest by streaming its SHA-256
+/// from disk — no full-file buffer required. Supersedes verifyBytes for real
+/// asset checks; verifyBytes is kept for the opt-out probe in assets.zig.
+pub fn verifyPath(path: [*:0]const u16) Verdict {
+    if (!loaded) {
+        console.printLine("MANIFEST: verify before load - fail closed");
+        return .fail;
+    }
+    if (!manifest_present) {
+        if (skip_marker) return .skip;
+        logPath("MANIFEST: no manifest and no opt-out; refusing ", path);
+        return .fail;
+    }
+    if (!manifest_usable) {
+        logPath("MANIFEST: manifest unusable; refusing ", path);
+        return .fail;
+    }
+
+    var ascii: [MAX_PATH]u8 = undefined;
+    const raw_path = utf16ToAscii(path, &ascii) orelse {
+        console.printLine("MANIFEST: asset path is not ASCII or is too long - fail closed");
+        return .fail;
+    };
+    var norm: [MAX_PATH]u8 = undefined;
+    const key = normalizePath(raw_path, &norm) orelse {
+        logPath("MANIFEST: asset path must begin with / or \\; refusing ", path);
+        return .fail;
+    };
+
+    const found = lookup(key) orelse {
+        logAscii("MANIFEST: no manifest entry for ", key);
+        return .fail;
+    };
+    const digest = files.sha256BootFile(path) orelse {
+        logAscii("MANIFEST: could not read ", key);
+        return .fail;
+    };
+    if (!std.mem.eql(u8, &found.hash, &digest)) {
+        logAscii("MANIFEST: hash mismatch for ", key);
+        logHash("MANIFEST: expected ", found.hash);
+        logHash("MANIFEST: actual   ", digest);
+        return .fail;
+    }
+    return .ok;
+}
+
 pub fn verifyBytes(path: [*:0]const u16, bytes: []const u8) Verdict {
     if (!loaded) {
         console.printLine("MANIFEST: verify before load - fail closed");

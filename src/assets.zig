@@ -26,10 +26,9 @@ const bundle = [_][]const u8{
     "fwsignature_",
 };
 
-/// BSS scratch for the early hash pass. Matches the largest stage asset cap
-/// so a file the stages could load can also be hashed in full. A larger file
-/// fails closed rather than hashing a truncated prefix.
-var hash_buf: [256 * 1024]u8 = undefined;
+// No hash buffer: manifest.verifyPath streams each file through SHA-256 in
+// 64 KB chunks (files.sha256BootFile), so a multi-MB fwimage verifies without
+// a BSS buffer big enough to hold it all.
 
 pub fn present(family_name: []const u8) bool {
     const root = files.bootRoot() orelse {
@@ -159,12 +158,7 @@ fn verifyWide(path: [*:0]const u16, display: []const u8) bool {
     if (manifest.optOutActive()) {
         return manifest.verifyBytes(path, "") != .fail;
     }
-    const bytes = files.readBootAll(path, &hash_buf) orelse {
-        console.print("SAFETY: hash check failed for ");
-        console.printLine(display);
-        return false;
-    };
-    switch (manifest.verifyBytes(path, bytes)) {
+    switch (manifest.verifyPath(path)) {
         .ok, .skip => return true,
         .fail => {
             console.print("SAFETY: hash check failed for ");

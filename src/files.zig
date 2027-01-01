@@ -109,6 +109,27 @@ pub fn writeAll(file: *File, bytes: []const u8) bool {
     return true;
 }
 
+/// Streaming SHA-256 of a boot-volume file. Reads the file in fixed 64 KB
+/// chunks and feeds each chunk to Sha256.update, so a multi-MB asset hashes
+/// without a matching buffer in BSS. Returns the 32-byte digest, or null on
+/// any UEFI I/O error.
+pub fn sha256BootFile(path: [*:0]const u16) ?[32]u8 {
+    const root = bootRoot() orelse return null;
+    defer root.close() catch {};
+    const f = root.open(path, .read, .{}) catch return null;
+    defer f.close() catch {};
+    var sha = std.crypto.hash.sha2.Sha256.init(.{});
+    var chunk: [64 * 1024]u8 = undefined;
+    while (true) {
+        const n = f.read(&chunk) catch return null;
+        if (n == 0) break;
+        sha.update(chunk[0..n]);
+    }
+    var digest: [32]u8 = undefined;
+    sha.final(&digest);
+    return digest;
+}
+
 pub fn utf16(comptime ascii: []const u8) [*:0]const u16 {
     const wide = comptime blk: {
         var out: [ascii.len:0]u16 = undefined;
