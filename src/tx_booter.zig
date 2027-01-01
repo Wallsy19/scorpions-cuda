@@ -74,7 +74,12 @@ const GSP_ENG: u32 = 0x0011_0000;
 const BOOTER_BUNDLE_CAP: usize = 256 * 1024;
 const BOOTER_IMAGE_CAP: usize = 256 * 1024;
 const GSP_BOOT_CAP: usize = 4096;
-const FWIMAGE_CAP: usize = 256 * 1024;
+// fwimage is the GSP firmware image. The TU10x fwimage_tu10x.bin observed
+// on silicon on 2027-01-01 is ~29 MiB; 48 MiB leaves headroom for future
+// families without needing another buffer bump. Sized in BSS, not heap:
+// UEFI BootServices allocates the full image when LoadImage runs, so this
+// is one BSS block the firmware reserves at load time.
+const FWIMAGE_CAP: usize = 48 * 1024 * 1024;
 const WPR_META_BUF_CAP: usize = 16 * 1024;
 const V67_CAP: usize = V67_SIZE;
 const RADIX_CAP: usize = 512 * 1024;
@@ -1131,7 +1136,7 @@ pub fn stage(gpu: pci.Gpu, armed: bool, family_name: []const u8) Outcome {
 
     // ---- Load booter bundle for this family -------------------------------
     var wide_booter: [80]u16 = undefined;
-    const booter_path = familyAssetPath(&wide_booter, "booter_", family_name) orelse {
+    const booter_path = familyAssetPath(&wide_booter, "booter_load_", family_name) orelse {
         logLine("booter asset path too long");
         return .failed;
     };
@@ -1157,7 +1162,7 @@ pub fn stage(gpu: pci.Gpu, armed: bool, family_name: []const u8) Outcome {
 
     // ---- Load gsp_boot descriptor ----------------------------------------
     var wide_boot: [80]u16 = undefined;
-    const boot_desc_path = familyAssetPath(&wide_boot, "gsp_boot_", family_name) orelse {
+    const boot_desc_path = familyAssetPath(&wide_boot, "gsp_boot_desc_", family_name) orelse {
         logLine("gsp_boot path too long");
         return .failed;
     };
@@ -1237,28 +1242,53 @@ pub fn stage(gpu: pci.Gpu, armed: bool, family_name: []const u8) Outcome {
     defer boot_dma.release(tg.pci);
     @memcpy(boot_dma.bytes(), boot_desc_bytes);
 
-    // Try to load an optional V67 payload (payload mode); fall back to replay.
+    // V67 payload REQUIRED. Without it the booter fires but the PLM flip
+    // write never reaches the payload slot: M3 would "succeed" by running
+    // the stock-signed image with no unlock effect. Match the precedence
+    // in assets.payloadPresent: per-family four-plm first; TU10x may also
+    // provide direct-ss or cmp40hx-gen3 (fixed names, not interpolated).
+    // Absent payload = hard failure (trap 11).
     var wide_v67: [80]u16 = undefined;
-    const v67_path = familyAssetPath(&wide_v67, "v67_", family_name);
-    const v67_slice: ?[]const u8 = if (v67_path) |p| blk: {
-        switch (readBootAsset(p, &v67_store)) {
-            .ok => |b| break :blk b,
-            .absent, .failed => break :blk null,
-        }
-    } else null;
-    const payload_mode = v67_slice != null;
+    var v67_name_buf: [80]u8 = undefined;
+    const four_plm = std.fmt.bufPrint(&v67_name_buf, "\\v67-{s}-four-plm.bin", .{family_name}) catch {
+        logLine("v67 path format failed");
+        return .failed;
+    };
+    const four_plm_path = asciiPath(&wide_v67, four_plm) orelse {
+        logLine("v67 path too long");
+        return .failed;
+    };
+    const v67_slice: []const u8 = switch (readBootAsset(four_plm_path, &v67_store)) {
+        .ok => |b| b,
+        .failed => {
+            logFmt("V67 payload \\v67-{s}-four-plm.bin read failed", .{family_name});
+            return .failed;
+        },
+        .absent => blk_tu10x: {
+            if (std.mem.eql(u8, family_name, "tu10x")) {
+                switch (readBootAsset(files.utf16("\\v67-direct-ss.bin"), &v67_store)) {
+                    .ok => |b| break :blk_tu10x b,
+                    .absent, .failed => {},
+                }
+                switch (readBootAsset(files.utf16("\\v67-cmp40hx-gen3.bin"), &v67_store)) {
+                    .ok => |b| break :blk_tu10x b,
+                    .absent, .failed => {},
+                }
+            }
+            logFmt("V67 payload absent (no \\v67-{s}-four-plm.bin; TU10x alternatives also absent) - refusing M3 without unlock payload", .{family_name});
+            return .failed;
+        },
+    };
+    const payload_mode = true;
 
-    // Signature DMA: either V67 payload (payload mode) or stock signature.
-    var sig_dma = dmaAlloc(tg.pci, if (v67_slice) |v| v.len else hdr.sig_bytes) catch |e| {
+    // Signature DMA holds the V67 payload; the booter fires will route it
+    // into the signed signature slot for the PLM flip.
+    var sig_dma = dmaAlloc(tg.pci, v67_slice.len) catch |e| {
         logFmt("sig dmaAlloc failed ({s})", .{@errorName(e)});
         return .failed;
     };
     defer sig_dma.release(tg.pci);
-    if (v67_slice) |v| {
-        @memcpy(sig_dma.bytes()[0..v.len], v);
-    } else {
-        @memcpy(sig_dma.bytes(), booter_image[hdr.patch_loc .. hdr.patch_loc + hdr.sig_bytes]);
-    }
+    @memcpy(sig_dma.bytes()[0..v67_slice.len], v67_slice);
 
     // WPR meta.
     const meta = wpr_meta_buf[0..WPR_META_SIZE];
