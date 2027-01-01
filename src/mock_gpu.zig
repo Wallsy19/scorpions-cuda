@@ -254,6 +254,23 @@ pub fn seedRegisters() void {
         ok = writeMock32(reg.TU10X_FEAT_SS1, 0x0000_0000) and ok;
         ok = writeMock32(reg.TU10X_FEAT_READOUT, 0x0040_0080) and ok;
         ok = writeMock32(reg.SM_ISSUE_RATE_MODIFIER, 0xbadf_1201) and ok;
+
+        // Broader cold-state clone from the same real log, so sample-stage
+        // scenarios react like the actual card: GFW/GSP/SEC2 status and the
+        // PGC6 boot scratch that the M1 SAMPLE dump reports, plus the XP3G
+        // link-PLM window M1 reads at the end.
+        ok = writeMock32(reg.VGA_WORKSPACE, 0x0000_0001) and ok;
+        ok = writeMock32(reg.GFW_PLM, 0xffff_ff8f) and ok;
+        ok = writeMock32(reg.GFW_SCRATCH, 0x0000_03ff) and ok;
+        ok = writeMock32(reg.GSP_CPUCTL, 0x0000_0010) and ok;
+        ok = writeMock32(reg.PGC6_BSI_SCRATCH15, 0x2020_01bf) and ok;
+        ok = writeMock32(reg.WPR2_LO, 0x1fff_fe00) and ok;
+        ok = writeMock32(reg.SEC2_CPUCTL, 0x0000_0010) and ok;
+        ok = writeMock32(reg.FUSE_EN_SW_OVERRIDE, 0x0000_0000) and ok;
+        ok = writeMock32(reg.FUSE_SS_DP, 0x0000_0000) and ok;
+        ok = writeMock32(reg.XP3G_PLM0, 0xffff_ff8f) and ok;
+        ok = writeMock32(reg.XP3G_OVR0, 0x0000_0000) and ok;
+        ok = writeMock32(reg.XP3G_VAL0, 0x0000_0000) and ok;
     }
 
     if (!ok) {
