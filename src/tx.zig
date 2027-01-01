@@ -45,6 +45,10 @@ const tx_detach = @import("tx_detach.zig");
 const tx_fwsec = @import("tx_fwsec.zig");
 const tx_portal = @import("tx_portal.zig");
 const tx_booter = @import("tx_booter.zig");
+const tx_core = @import("tx_core.zig");
+const tensor_profile = @import("tensor_profile.zig");
+
+const TxGpu = tx_core.TxGpu;
 
 const attr_set: u32 = 1;
 const gop_handle_cap: usize = 64;
@@ -217,6 +221,16 @@ pub fn run(gpus: []const pci.Gpu) usize {
                 if (!arm.m3) rollbackPartialArm(gpu, true);
                 console.printLine("TX: tx_booter did not run - abandoning transaction, no further writes");
                 break :stages;
+            }
+
+            // M2-tensor: optional host-side selector apply. Runs only when the
+            // booter stage landed AND the operator armed it. Same gates as the
+            // other write stages (dry-run honoured inside write_selector).
+            if (o_booter == .ran and arm.m2_tensor) {
+                const profile = tensor_profile.parse(files.utf16("\\arm-m2-tensor.txt"));
+                tensor_profile.report(profile);
+                const o_tensor = tx_booter.apply_host_selectors(TxGpu.fromGpu(gpu), name, profile);
+                if (o_tensor == .failed) any_failed = true;
             }
 
             console.printLine("TX: card unlock sequence completed");

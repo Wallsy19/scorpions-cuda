@@ -24,9 +24,13 @@
 //                   \arm-m1-detach.txt   tx_detach
 //                   \arm-m2-fwsec.txt    tx_fwsec
 //                   \arm-m2-portal.txt   tx_portal
+//                   \arm-m2-tensor.txt   post-booter host selector apply
 //                   \arm-m3-booter.txt   tx_booter
-//                 Content is not read: presence alone is the arm. The legacy
-//                 \i_know_what_i_am_doing.txt, if present, counts as all four.
+//                 Content is not read for the four stage markers: presence
+//                 alone is the arm. \arm-m2-tensor.txt content picks the
+//                 selector profile (see tensor_profile.zig). The legacy
+//                 \i_know_what_i_am_doing.txt, if present, counts as all
+//                 stage markers including M2-tensor.
 //                 any_armed is true when at least one stage is armed.
 //   4. MENU       Active confirmation (confirmMenu), only after the above
 //                 pass and only when any_armed. ENTER runs the armed stages,
@@ -57,6 +61,7 @@ const manifest = @import("manifest.zig");
 const cardlist = @import("cardlist.zig");
 const mock_gpu = @import("mock_gpu.zig");
 const sbr = @import("sbr.zig");
+const tensor_profile = @import("tensor_profile.zig");
 
 // ---------------------------------------------------------------------------
 // 1. Arm files
@@ -68,11 +73,12 @@ pub const ArmState = struct {
     m1: bool,
     m2_fwsec: bool,
     m2_portal: bool,
+    m2_tensor: bool,
     m3: bool,
 };
 
 fn anyArmed(arm: ArmState) bool {
-    return arm.m1 or arm.m2_fwsec or arm.m2_portal or arm.m3;
+    return arm.m1 or arm.m2_fwsec or arm.m2_portal or arm.m2_tensor or arm.m3;
 }
 
 /// Reads the per-stage arm files and the legacy all-stages file from the
@@ -85,6 +91,7 @@ pub fn armState() ArmState {
         .m1 = legacy or files.existsOnBoot(files.utf16("\\arm-m1-detach.txt")),
         .m2_fwsec = legacy or files.existsOnBoot(files.utf16("\\arm-m2-fwsec.txt")),
         .m2_portal = legacy or files.existsOnBoot(files.utf16("\\arm-m2-portal.txt")),
+        .m2_tensor = legacy or files.existsOnBoot(files.utf16("\\arm-m2-tensor.txt")),
         .m3 = legacy or files.existsOnBoot(files.utf16("\\arm-m3-booter.txt")),
     };
 }
@@ -337,6 +344,7 @@ pub fn reportState(gpu: pci.Gpu, boot0_sample: u32) Gate {
     } else {
         console.printLine("SAFETY: arm-m2-portal.txt absent - M2 portal helpers will be skipped");
     }
+    tensor_profile.report(tensor_profile.parse(files.utf16("\\arm-m2-tensor.txt")));
     if (arm.m3) {
         console.printLine("SAFETY: arm-m3-booter.txt present");
     } else {
@@ -421,6 +429,7 @@ fn printMenu(arm: ArmState, cell: ?logo.Cell) void {
     m.line(.lightgray, if (arm.m1) "  M1 detach   armed" else "  M1 detach   off");
     m.line(.lightgray, if (arm.m2_fwsec) "  M2 fwsec    armed" else "  M2 fwsec    off");
     m.line(.lightgray, if (arm.m2_portal) "  M2 portal   armed" else "  M2 portal   off");
+    m.line(.lightgray, if (arm.m2_tensor) "  M2 tensor   armed" else "  M2 tensor   off");
     if (arm.m3) m.line(.lightred, "  M3 booter   armed  - writes the card") else m.line(.lightgray, "  M3 booter   off");
     m.line(.lightgray, "");
     m.key("  [ENTER]", .white, "   run the armed stages");

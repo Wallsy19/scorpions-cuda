@@ -31,7 +31,7 @@ That project is GPL-2.0-only and so is this one. Keep the credit.
 
 ## Status — read this first
 
-> ⚠️ **No build of this program has ever run on real NVIDIA hardware.**
+> ÔÜá´©Å **No build of this program has ever run on real NVIDIA hardware.**
 > The whole write transaction is a first-draft port of upstream's Rust and
 > has only been exercised by `zig build` and the QEMU chainload matrix
 > (QEMU has no NVIDIA card; the stage bodies run against the mock-GPU
@@ -62,6 +62,7 @@ That project is GPL-2.0-only and so is this one. Keep the credit.
 | **M2 — tx_fwsec (FWSEC ignition + WPR2 scrubber)** | **ported, untested on hardware** |
 | **M2 — tx_portal (Falcon IMEM/DMEM helpers)** | **ported, untested on hardware** |
 | **M3 — tx_booter (SEC2 booter fire + verify)** | **ported, untested on hardware** |
+| **M2-tensor — host selector profile (`\arm-m2-tensor.txt`)** | **ported, untested on hardware** |
 | OS chainload | **working, tested in QEMU/OVMF** |
 
 All four GPU write stages are ported from upstream Rust and compile clean.
@@ -92,7 +93,7 @@ touching a card:
   48 MiB.
 - **M3 radix DMA cap** — 512 KiB `RADIX_CAP` vs ~30.5 MiB needed for a
   tu10x fwimage; lifted to 64 MiB (upstream has no cap).
-- **M2 small-WPR heap** — request was `0xF000` instead of `0xF0000` (10×
+- **M2 small-WPR heap** — request was `0xF000` instead of `0xF0000` (10├ù
   too small); corrected against upstream.
 - **Mock-GPU BAR0** — scratch was 1 MiB but live register offsets sit
   above it, so seeded FB/WPR2/fuse values never landed and any M2+ sim
@@ -178,7 +179,7 @@ and the gaps are deliberate:
 - The **GA10x range omits `0x2240`–`0x22ff` on purpose.** Upstream
   verified that block holds no GPU cores — only GA104/GA106/GA107
   HD-audio functions, Ada/Blackwell audio functions, Tegra/Orin/THOR/GB10
-  ARM blocks, and the GH100 NVSwitch (Hopper). The class-03/function-0
+  ARM blocks, and the GH100 H100 NVSwitch (Hopper). The class-03/function-0
   enumeration filter already drops them; the gap is defence-in-depth
   against a filter regression and should not be closed.
 - **Out of scope by design** (no entry, do not add): GA100 (A100, `0x20b0`),
@@ -211,7 +212,7 @@ bare stick still logs what the guardrails saw. See
 ### 7. The transaction — ported from upstream, not tested on hardware
 
 [`src/tx.zig`](src/tx.zig) runs the write stages in the order the upstream logs
-show — `tx_detach` → `tx_fwsec` → `tx_portal` (helpers) → `tx_booter`. All four
+show — `tx_detach` ÔåÆ `tx_fwsec` ÔåÆ `tx_portal` (helpers) ÔåÆ `tx_booter`. All four
 are first-draft ports of upstream's Rust, routed through [`src/tx_core.zig`](src/tx_core.zig)
 for every BAR0 read/write/poll so there is one choke point for every GPU
 mutation. None has been executed against a real card yet.
@@ -231,6 +232,14 @@ mutation. None has been executed against a real card yet.
   runs `verify_execution`. Three family-specific post-fire paths are deferred
   (flagged in the file header): the TU11x four-gate verify branch,
   `flr_phase`, `probe_post_console`, and the `\tx-tolerate-spin.txt` opt-in.
+
+**M2-tensor: selectable selector profile.** After M3 lands, `\arm-m2-tensor.txt`
+may pick a host-side selector profile. Absent (or empty / `gaming`) leaves the
+signed payload's `SS0=0x88888888` / `SS1=0x8` values alone. `quadro` writes
+`SS0=0x03900888` / `SS1=0x00000008` via the shape-B host path once the PLM is
+open. `read-only` / `report-only` logs the current selectors and writes
+nothing. The same chip-id, whitelist, BDF, manifest, arm, confirmation-menu,
+and dry-run gates apply.
 
 Any stage that does not return `.ran` aborts the card's sequence before the
 next write. A stage whose own arm file is absent returns `.skipped`. If
@@ -253,7 +262,7 @@ Four passes, in order. The first that starts an image wins.
 **Pass 0 — operator pin.** If `\chain-target.txt` exists on the volume this
 program was started from, its first non-empty, non-`#**Pass 0 — operator pin.** If `\chain-target.txt` exists on the volume this
 program was started from, its first non-empty, non-`#` line is the target path
-(must begin with `\`, plain ASCII, ≤ 240 characters). That path is then tried
+(must begin with `\`, plain ASCII, Ôëñ 240 characters). That path is then tried
 on every volume. A stale or malformed pin never strands you: it logs and falls
 through to the normal order.
 
@@ -393,6 +402,7 @@ your card.
 | `\arm-m1-detach.txt` | `tx_detach` (M1) |
 | `\arm-m2-fwsec.txt` | `tx_fwsec` (M2) |
 | `\arm-m2-portal.txt` | `tx_portal` (M2 portal helpers) |
+| `\arm-m2-tensor.txt` | post-booter host selector profile (`gaming` / `quadro` / `read-only`) |
 | `\arm-m3-booter.txt` | `tx_booter` (M3) |
 
 The legacy single file `\i_know_what_i_am_doing.txt`, if present, is
@@ -493,7 +503,7 @@ stages run. They sit next to the gates, and each is opt-in on the stick.
 
 ## How to test it on your own PC safely
 
-> ⚠️ **No build has ever run on real NVIDIA hardware.** The first time you
+> ÔÜá´©Å **No build has ever run on real NVIDIA hardware.** The first time you
 > arm a stage, you are the first person doing that. The safety gates stand
 > between you and any GPU write, but once you create a per-stage arm file
 > on a stick with assets present, that stage can fire on your card. There

@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-only
 //
 // Scorpions CUDA — Zig rewrite derived from physicsdolphin/nv-uefi-unlocker (GPL-2.0).
 // Copyright (C) the nv-uefi-unlocker authors and Wallsy19.
@@ -34,6 +34,8 @@ const manifest = @import("manifest.zig");
 const tx_detach = @import("tx_detach.zig");
 const tx_portal = @import("tx_portal.zig");
 const tx_fwsec = @import("tx_fwsec.zig");
+const dry_run = @import("dry_run.zig");
+const tensor_profile = @import("tensor_profile.zig");
 
 const TxError = tx_core.TxError;
 const TxGpu = tx_core.TxGpu;
@@ -653,6 +655,10 @@ pub fn write_selector(gpu: TxGpu, name: []const u8, offset: u32, unlock: u32) Tx
     if (value == unlock) return;
     logFmt("selector write: {s}=0x{x}", .{ name, unlock });
     gpu.write32(offset, unlock);
+    // Dry-run intercepts the BAR write and leaves the register unchanged, so
+    // a readback here would false-fail. The DRY log line is the record; the
+    // card is not touched. Live writes still require a matching readback.
+    if (dry_run.active) return;
     const back = try gpu.read32(offset);
     if (back == unlock) return;
     logFmt("selector FAILED readback: {s}=0x{x}", .{ name, back });
@@ -700,6 +706,45 @@ pub fn report_selectors(gpu: TxGpu, family_name: []const u8) void {
         logLine("TENSOR: READOUT=0 - every SM unit at full rate (cores + tensor unlocked)");
     } else {
         logFmt("TENSOR: READOUT=0x{x} nonzero - one or more SM units still throttled", .{ro});
+    }
+}
+
+// ---------------------------------------------------------------------------
+// apply_host_selectors — post-booter shape-B host write of SS0/SS1.
+// Runs only after M3 landed. gaming / read_only / skip never touch the card.
+// quadro writes QUADRO_UNLOCK / SS1_UNLOCK after confirming the PLM is open.
+// Dry-run is honoured inside gpu.write32 (and write_selector's readback skip).
+// ---------------------------------------------------------------------------
+
+pub fn apply_host_selectors(gpu: TxGpu, family_name: []const u8, profile: tensor_profile.Profile) Outcome {
+    switch (profile) {
+        .skip => return .skipped,
+        .read_only => {
+            report_selectors(gpu, family_name);
+            logLine("TENSOR: host apply skipped - profile=read-only (payload selectors left as-is)");
+            return .skipped;
+        },
+        .gaming => {
+            logLine("TENSOR: host apply skipped - profile=gaming matches signed payload");
+            return .skipped;
+        },
+        .quadro => {
+            logLine("TENSOR: host apply (shape B) profile=quadro SS0=0x03900888 SS1=0x00000008");
+            const turing = family.isTuring(family_name);
+            const plm_at: u32 = if (turing) reg.TU10X_FEAT_PLM else reg.FEAT_PLM;
+            const ss0_at: u32 = if (turing) reg.TU10X_FEAT_SS0 else reg.FEAT_SS0;
+            const ss1_at: u32 = if (turing) reg.TU10X_FEAT_SS1 else reg.FEAT_SS1;
+            // PLM-open is 0xffffffff, which read32 treats as inaccessible.
+            const plm = gpu.read32Raw(plm_at);
+            if (plm != 0xffff_ffff) {
+                logFmt("TENSOR: host apply refused - PLM not open (got 0x{x:0>8}) - card not touched", .{plm});
+                return .failed;
+            }
+            write_selector(gpu, "SS0", ss0_at, QUADRO_UNLOCK) catch return .failed;
+            write_selector(gpu, "SS1", ss1_at, SS1_UNLOCK) catch return .failed;
+            report_selectors(gpu, family_name);
+            return .ran;
+        },
     }
 }
 
@@ -1334,6 +1379,10 @@ pub fn stage(gpu: pci.Gpu, armed: bool, family_name: []const u8) Outcome {
         },
         .absent => blk_tu10x: {
             if (std.mem.eql(u8, family_name, "tu10x")) {
+                switch (readBootAsset(files.utf16("\\v67-direct-ss.bin"), &v67_store)) {
+                    .ok => |b| break :blk_tu10x b,
+                    .absent, .failed => {},
+                }
                 switch (readBootAsset(files.utf16("\\v67-direct-ss.bin"), &v67_store)) {
                     .ok => |b| break :blk_tu10x b,
                     .absent, .failed => {},
