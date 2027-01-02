@@ -58,6 +58,9 @@ var loaded: bool = false;
 var seeded: bool = false;
 
 const DEFAULT_LINE = "10de:1f82:tu10x";
+const PROM_WINDOW: u32 = 0x0030_0000;
+const FALCON_CAPS_TU10X: u32 = 0x0000_8100; // IMEM 256 blocks, DMEM 64 blocks
+const FUSE_BITMAP_V2: u32 = 0x0000_0002; // fuse_version -> 2
 
 // ---------------------------------------------------------------------------
 // Load from \mock-gpu.txt
@@ -243,6 +246,15 @@ pub fn seedRegisters() void {
     // expects: level-3 read/write, violation-report enabled.
     ok = writeMock32(reg.FUSE_SS_PLM, 0x0007_0077) and ok;
 
+    // CAPS +0x108 and fuse bitmaps: FWSEC/portal refuse a zero IMEM size,
+    // and fuse_version(0) misses every signature slot above bit 0.
+    ok = writeMock32(0x0011_0108, FALCON_CAPS_TU10X) and ok;
+    ok = writeMock32(0x0084_0108, FALCON_CAPS_TU10X) and ok;
+    ok = writeMock32(reg.FUSE_VER, FUSE_BITMAP_V2) and ok;
+    ok = writeMock32(reg.FUSE_VER_DECODE, FUSE_BITMAP_V2) and ok;
+    ok = writeMock32(reg.FUSE_VER + 8 * 4, FUSE_BITMAP_V2) and ok;
+    ok = writeMock32(reg.FUSE_VER_DECODE + 8 * 4, FUSE_BITMAP_V2) and ok;
+
     // Turing FEAT / speed-select window, seeded from the real TU104 (10de:1e89)
     // cold-state read captured in the rebar-chain success log on 2027-01-01.
     // These let the tensor/selector stage react in sim as the actual card does
@@ -271,6 +283,7 @@ pub fn seedRegisters() void {
         ok = writeMock32(reg.XP3G_PLM0, 0xffff_ff8f) and ok;
         ok = writeMock32(reg.XP3G_OVR0, 0x0000_0000) and ok;
         ok = writeMock32(reg.XP3G_VAL0, 0x0000_0000) and ok;
+        ok = seedProm() and ok;
     }
 
     if (!ok) {
@@ -278,6 +291,74 @@ pub fn seedRegisters() void {
         return;
     }
     seeded = true;
+}
+
+fn writeMock8(off: u32, value: u8) bool {
+    const o: usize = @intCast(off);
+    if (o >= mock_bar0.len) return false;
+    mock_bar0[o] = value;
+    return true;
+}
+
+fn writeMock16(off: u32, value: u16) bool {
+    return writeMock8(off, @truncate(value)) and writeMock8(off + 1, @truncate(value >> 8));
+}
+
+fn writeMockBytes(off: u32, bytes: []const u8) bool {
+    var i: usize = 0;
+    while (i < bytes.len) : (i += 1) {
+        if (!writeMock8(off + @as(u32, @intCast(i)), bytes[i])) return false;
+    }
+    return true;
+}
+
+fn writePcir(base: u32, code: u8) bool {
+    var ok = writeMock16(base + 0x18, 0x1c);
+    ok = writeMockBytes(base + 0x1c, "PCIR") and ok;
+    ok = writeMock16(base + 0x1c + 0x0a, 0x18) and ok;
+    ok = writeMock16(base + 0x1c + 0x10, 1) and ok;
+    ok = writeMock8(base + 0x1c + 0x14, code) and ok;
+    return ok;
+}
+
+/// Minimal Turing V2 PROM: expansion pair, BIT, app 0x85, parseable FWSEC.
+fn seedProm() bool {
+    const p = PROM_WINDOW;
+    var ok = writeMock16(p + 0x000, 0xaa55);
+    ok = writePcir(p + 0x000, 0x00) and ok;
+    ok = writeMock16(p + 0x200, 0xaa55) and ok;
+    ok = writePcir(p + 0x200, 0xe0) and ok;
+
+    const bit = [_]u8{ 0xff, 0xb8, 'B', 'I', 'T', 0, 0, 0, 12, 6, 1, 0x57 };
+    ok = writeMockBytes(p + 0x40, &bit) and ok;
+    ok = writeMockBytes(p + 0x4c, &[_]u8{ 0x70, 0x02, 0x00, 0x00, 0x60, 0x00 }) and ok;
+    ok = writeMock32(p + 0x60, 0x80) and ok;
+    ok = writeMockBytes(p + 0x80, &[_]u8{ 1, 6, 6, 1, 0, 0, 0x85, 0 }) and ok;
+    ok = writeMock32(p + 0x88, 0xa0) and ok;
+
+    const d = p + 0xa0;
+    ok = writeMock32(d + 0, 0x003c_0201) and ok; // V2, size 60, header bit
+    ok = writeMock32(d + 4, 0x300) and ok;
+    ok = writeMock32(d + 16, 0) and ok; // interface_off
+    ok = writeMock32(d + 20, 0) and ok;
+    ok = writeMock32(d + 24, 0x200) and ok; // imem_load
+    ok = writeMock32(d + 28, 0) and ok;
+    ok = writeMock32(d + 32, 0x100) and ok; // sec_base
+    ok = writeMock32(d + 36, 0x100) and ok; // sec_size
+    ok = writeMock32(d + 48, 0x100) and ok; // dmem_load
+    ok = writeMock32(d + 52, 0x200) and ok; // dmem image off
+
+    const dmem = p + 0xdc + 0x200;
+    ok = writeMockBytes(dmem + 0, &[_]u8{ 1, 4, 8, 2 }) and ok;
+    ok = writeMock32(dmem + 4, 1) and ok;
+    ok = writeMock32(dmem + 8, 0) and ok;
+    ok = writeMock32(dmem + 12, 4) and ok;
+    ok = writeMock32(dmem + 16, 0x20) and ok;
+    ok = writeMock16(dmem + 0x20 + 4, 3) and ok;
+    ok = writeMock16(dmem + 0x20 + 6, 64) and ok;
+    ok = writeMock32(dmem + 0x20 + 8, 0x80) and ok;
+    ok = writeMock32(dmem + 0x20 + 12, 44) and ok;
+    return ok;
 }
 
 fn writeMock32(off: u32, value: u32) bool {
@@ -333,11 +414,26 @@ fn publishFwsecWpr2() void {
     console.printLine("MOCK: FWSEC WPR2 published from layout.frts_offset (no hardware)");
 }
 
+fn publishHalt(cpuctl_off: u32) void {
+    const cur = readMock32(cpuctl_off);
+    _ = writeMock32(cpuctl_off, cur | 0x10);
+    console.printLine("MOCK: STARTCPU handshake - HALT published (no hardware)");
+}
+
 fn maybePublishWpr2AfterFwsecStart(off: u64, value: u32) void {
-    // GSP CPUCTL start is bit 1 at +0x100, or the alias path at +0x130.
-    if (off != 0x0011_0100 and off != 0x0011_0130) return;
+    // STARTCPU is bit 1 at CPUCTL +0x100, or the alias path at +0x130.
+    const gsp = off == 0x0011_0100 or off == 0x0011_0130;
+    const sec2 = off == 0x0084_0100 or off == 0x0084_0130;
+    if (!gsp and !sec2) return;
     if (value & (1 << 1) == 0) return;
-    publishFwsecWpr2();
+    if (gsp) publishFwsecWpr2();
+    publishHalt(if (gsp) 0x0011_0100 else 0x0084_0100);
+}
+
+/// Dry-run skipped the scratch store; still run the STARTCPU handshake so
+/// Turing's raw WPR2/HALT waits can complete against the mock BAR.
+pub fn noteDryRunBarWrite(off: u64, value: u32) void {
+    maybePublishWpr2AfterFwsecStart(off, value);
 }
 
 // ---------------------------------------------------------------------------
