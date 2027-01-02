@@ -79,6 +79,9 @@ fn closeExclusivePci(gpu: pci.Gpu) void {
 
 fn reconnectGopAndPci(gpu: pci.Gpu) void {
     if (mock_gpu.active) return;
+    // Dry-run M1 never disconnected; ConnectController here would only
+    // re-enter an intact stack.
+    if (dry_run.active) return;
     const bs = uefi.system_table.boot_services orelse return;
     bs.connectController(gpu.handle, null, null, true) catch {};
     const handles = (bs.locateHandleBuffer(.{ .by_protocol = &uefi.protocol.GraphicsOutput.guid }) catch return) orelse return;
@@ -102,6 +105,10 @@ fn restoreAfterDetach(gpu: pci.Gpu) void {
     }
     closeExclusivePci(gpu);
     reconnectGopAndPci(gpu);
+    // Narrow GPU/GOP reconnect already ran. chain.startOs broad-reconnects
+    // every non-NVIDIA PciIo handle while last_claim is set; that rebind
+    // invalidates the boot stick.
+    tx_detach.last_claim = null;
 }
 
 /// Undo a successful tx_detach when a later stage is skipped for missing

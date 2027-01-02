@@ -497,6 +497,10 @@ fn locateGops(out: *[handle_cap]Handle) ?usize {
 }
 
 fn disconnectLogged(handle: Handle, kind: []const u8, before: usize) void {
+    if (dry_run.active) {
+        logFmt("DRY: would disconnect {s} handle 0x{x} protocols {d}", .{ kind, handleHex(handle), before });
+        return;
+    }
     const bs = bootServices() orelse {
         logFmt("{s} disconnect status boot-services-missing protocols {d} -> {d}", .{ kind, before, before });
         return;
@@ -511,6 +515,10 @@ fn disconnectLogged(handle: Handle, kind: []const u8, before: usize) void {
 }
 
 fn reconnectLogged(handle: Handle, kind: []const u8) void {
+    if (dry_run.active) {
+        logFmt("DRY: would reconnect {s} handle 0x{x}", .{ kind, handleHex(handle) });
+        return;
+    }
     const bs = bootServices() orelse {
         logFmt("{s} reconnect status boot-services-missing", .{kind});
         return;
@@ -606,8 +614,10 @@ pub fn detach_and_claim_opts(pci_handle: Handle, opts: ClaimOpts) ?Claim {
                 // Mute is logged only: this tree has no file logger, and ConOut is the operator's remaining view after GOP Stop().
                 logLine("console mirror MUTED until reconnect");
                 disconnectLogged(gop, "GOP", before);
-                dropped_gops[dropped_gop_n] = gop;
-                dropped_gop_n += 1;
+                if (!dry_run.active) {
+                    dropped_gops[dropped_gop_n] = gop;
+                    dropped_gop_n += 1;
+                }
             }
         } else {
             logLine("no GOP handles (headless?) - console stages skipped");
@@ -616,7 +626,7 @@ pub fn detach_and_claim_opts(pci_handle: Handle, opts: ClaimOpts) ?Claim {
         log_handle_inventory("PRE-DISCONNECT", pci_handle);
         const before = openCount(pci_handle);
         disconnectLogged(pci_handle, "PCI", before);
-        pci_disconnected = true;
+        pci_disconnected = !dry_run.active;
         log_handle_inventory("POST-DISCONNECT", pci_handle);
         logDisplayTopology(pci_handle);
     }
@@ -626,6 +636,19 @@ pub fn detach_and_claim_opts(pci_handle: Handle, opts: ClaimOpts) ?Claim {
             logLine("EXCLUSIVE claim failed boot services unavailable (a driver still holds the device?)");
             break :blk null;
         };
+        // Dry-run leaves drivers bound, so Exclusive would ACCESS_DENIED on
+        // this TU104 (PciIo opener attr=0x10). GetProtocol is enough for the
+        // later BAR/config reads.
+        if (dry_run.active) {
+            logLine("DRY: would claim PciIo exclusive");
+            const opened = bs.openProtocol(PciIo, pci_handle, .{
+                .get_protocol = .{ .agent = uefi.handle },
+            }) catch |err| {
+                logFmt("GetProtocol open failed {s}", .{@errorName(err)});
+                break :blk null;
+            };
+            break :blk opened;
+        }
         const opened = bs.openProtocol(PciIo, pci_handle, .{
             .exclusive = .{ .agent = uefi.handle },
         }) catch |err| {
@@ -650,7 +673,11 @@ pub fn detach_and_claim_opts(pci_handle: Handle, opts: ClaimOpts) ?Claim {
         }
         return null;
     };
-    logLine("PciIo EXCLUSIVE claimed");
+    if (dry_run.active) {
+        logLine("DRY: PciIo opened GetProtocol (exclusive claim skipped)");
+    } else {
+        logLine("PciIo EXCLUSIVE claimed");
+    }
     if (!opts.disconnect) {
         logLine("claim-first verdict: the untouched stack did NOT block the claim - DisconnectController was NOT required to claim (D#297 finding; disconnect falsified as a claim prerequisite on this boot)");
     }
