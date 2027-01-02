@@ -10,12 +10,20 @@ const pci = @import("../pci.zig");
 const tx = @import("../tx.zig");
 const tx_booter = @import("../tx_booter.zig");
 const tx_core = @import("../tx_core.zig");
+const tx_detach = @import("../tx_detach.zig");
+const tx_fwsec = @import("../tx_fwsec.zig");
 const reg = @import("../reg.zig");
 const chain = @import("../chain.zig");
 const mock_gpu = @import("../mock_gpu.zig");
 const family = @import("../family.zig");
 const tensor_profile = @import("../tensor_profile.zig");
 const dry_run = @import("../dry_run.zig");
+const sample = @import("../sample.zig");
+const safety = @import("../safety.zig");
+const assets = @import("../assets.zig");
+const manifest = @import("../manifest.zig");
+const cardlist = @import("../cardlist.zig");
+const files = @import("../files.zig");
 const sim_console = @import("console.zig");
 const sim_files = @import("files.zig");
 const sim_pci_io = @import("pci_io.zig");
@@ -47,6 +55,11 @@ var fail_buf: [192]u8 = undefined;
 // tu10x BTL1 bundle: 72-byte header + 59136-byte image + 16-byte signature.
 var booter_blob: [72 + 59136 + 16]u8 = undefined;
 var boot_desc_blob: [76]u8 = undefined;
+var fwsec_img: [512]u8 = undefined;
+var fwsec_boot: [512]u8 = undefined;
+var fwsec_desc: [96]u8 = undefined;
+var fwsec_sig: [384]u8 = undefined;
+var fwsec_bl: [768]u8 = undefined;
 
 const gsp_gate_text =
     \\nv-uefi-unlocker Turing GSP gate
@@ -78,6 +91,7 @@ pub fn run(name: []const u8) !Report {
     if (eql(name, "tu104-dryrun-m1")) return runTu104DryrunM1();
     if (eql(name, "tu104-tensor-report")) return runTu104TensorReport();
     if (eql(name, "tu104-tensor-quadro-dryrun")) return runTu104TensorQuadroDryrun();
+    if (eql(name, "tu104-fwsec-dryrun")) return runTu104FwsecDryrun();
     return .{
         .scenario = name,
         .stick_files = 0,
@@ -157,7 +171,7 @@ fn runTu104DryrunM1() !Report {
     sim_bs.install();
 
     fillAssetBytes();
-    const assets = [_]Asset{
+    const assets_m1 = [_]Asset{
         .{ .path = "\\booter_load_tu10x.bin", .bytes = small_blobs[0][0..] },
         .{ .path = "\\fwimage_tu10x.bin", .bytes = fwimage_blob[0..] },
         .{ .path = "\\fwsignature_tu10x.bin", .bytes = small_blobs[1][0..] },
@@ -167,8 +181,8 @@ fn runTu104DryrunM1() !Report {
         .{ .path = "\\v67-tu10x-four-plm.bin", .bytes = small_blobs[5][0..] },
     };
     var man_assets: [7]manifest_gen.Asset = undefined;
-    for (assets, 0..) |a, i| man_assets[i] = .{ .path = a.path, .bytes = a.bytes };
-    const manifest = manifest_gen.writeManifest(&manifest_buf, &man_assets) orelse {
+    for (assets_m1, 0..) |a, i| man_assets[i] = .{ .path = a.path, .bytes = a.bytes };
+    const manifest_text = manifest_gen.writeManifest(&manifest_buf, &man_assets) orelse {
         return failReport("tu104-dryrun-m1", "manifest_gen could not format the 7-entry manifest");
     };
 
@@ -177,9 +191,9 @@ fn runTu104DryrunM1() !Report {
     sim_files.seedStick("\\tx-tested-cards.txt", "10de:1e89\n");
     sim_files.seedStick("\\nvuu-stick.json", nvuu_json);
     sim_files.seedStick("\\gsp-gate.txt", gsp_gate_text);
-    sim_files.seedStick("\\manifest.sha256", manifest);
+    sim_files.seedStick("\\manifest.sha256", manifest_text);
     sim_files.seedStick("\\mock-gpu.txt", "10de:1e89:tu10x\n");
-    for (assets) |a| sim_files.seedStick(a.path, a.bytes);
+    for (assets_m1) |a| sim_files.seedStick(a.path, a.bytes);
     sim_files.seedNvme("\\EFI\\Microsoft\\Boot\\bootmgfw.efi", "MZ-fake-windows-loader");
     sim_bs.seedBootOrderWindowsFirst();
 
@@ -337,6 +351,111 @@ fn runTu104TensorQuadroDryrun() !Report {
     };
 }
 
+// Gated direct-call of Turing M2 FWSEC under dry-run. tx.run is skipped
+// because sim discovery hands the card sim_pci_io, whose DMA function
+// pointers are undefined; fwsec_ignite_tu10x allocates through gpu.pci.
+fn runTu104FwsecDryrun() !Report {
+    sim_console.reset();
+    sim_files.reset();
+    sim_pci_io.reset();
+    sim_bs.reset();
+    sim_bs.install();
+
+    fillAssetBytes();
+    fillFwsecDummyAssets();
+    const fwsec_assets = [_]Asset{
+        .{ .path = "\\booter_load_tu10x.bin", .bytes = small_blobs[0][0..] },
+        .{ .path = "\\fwimage_tu10x.bin", .bytes = fwsec_img[0..] },
+        .{ .path = "\\fwsignature_tu10x.bin", .bytes = fwsec_sig[0..] },
+        .{ .path = "\\gsp_boot_desc_tu10x.bin", .bytes = fwsec_desc[0..] },
+        .{ .path = "\\gsp_boot_tu10x.bin", .bytes = fwsec_boot[0..] },
+        .{ .path = "\\sec2_bl_tu10x.bin", .bytes = fwsec_bl[0..] },
+        .{ .path = "\\v67-tu10x-four-plm.bin", .bytes = small_blobs[5][0..] },
+    };
+    var man_assets: [7]manifest_gen.Asset = undefined;
+    for (fwsec_assets, 0..) |a, i| man_assets[i] = .{ .path = a.path, .bytes = a.bytes };
+    const manifest_text = manifest_gen.writeManifest(&manifest_buf, &man_assets) orelse {
+        return failReport("tu104-fwsec-dryrun", "manifest_gen could not format the 7-entry manifest");
+    };
+
+    sim_files.seedStick("\\mock-gpu.txt", "10de:1e89:tu10x\n");
+    sim_files.seedStick("\\dry-run.txt", "");
+    sim_files.seedStick("\\arm-m1-detach.txt", "");
+    sim_files.seedStick("\\arm-m2-fwsec.txt", "");
+    sim_files.seedStick("\\tx-tested-cards.txt", "10de:1e89\n");
+    sim_files.seedStick("\\manifest.sha256", manifest_text);
+    for (fwsec_assets) |a| sim_files.seedStick(a.path, a.bytes);
+
+    console.printLine("Scorpions CUDA");
+    console.printLine("FWSEC-DRYRUN sim: gated Turing FWSEC fire over seeded TU104");
+
+    mock_gpu.load();
+    mock_gpu.seedRegisters();
+    dry_run.load();
+    manifest.load(files.utf16("\\manifest.sha256"));
+    cardlist.load(files.utf16("\\tx-tested-cards.txt"));
+
+    var gpus: [8]pci.Gpu = undefined;
+    const n = pci.findDisplays(&gpus);
+    if (n == 0) return failReport("tu104-fwsec-dryrun", "GPU discovery returned no synthetic TU104 card");
+    // bind to mock pci_io so DMA stubs are defined; sim_pci_io leaves them undefined.
+    gpus[0].pci = &mock_gpu.mock_pci_io;
+
+    const m1 = sample.readOnly(gpus[0]);
+    const hold = safety.reportState(gpus[0], m1.boot0 orelse 0);
+    if (hold == .hold) return failReport("tu104-fwsec-dryrun", "safety held");
+    if (!assets.present("tu10x")) return failReport("tu104-fwsec-dryrun", "family assets missing or hash check failed");
+    sim_bs.seedKey(0x0d, 0);
+    const ch = safety.confirmMenu(safety.armState());
+    if (ch != .run) return failReport("tu104-fwsec-dryrun", "menu did not proceed");
+    const detach_out = tx_detach.stage(gpus[0], true);
+    if (detach_out != .ran) return failReport("tu104-fwsec-dryrun", "tx_detach did not run");
+    const fwsec_out = tx_fwsec.stage(gpus[0], true, "tu10x");
+
+    console.flushToStick();
+    const log = sim_console.captured();
+    const writes = sim_pci_io.writeCount();
+
+    if (fwsec_out != .ran) return failReport("tu104-fwsec-dryrun", "tx_fwsec outcome is not .ran");
+    if (std.mem.indexOf(u8, log, "SAFETY: arm-m2-fwsec.txt present") == null) {
+        return failReport("tu104-fwsec-dryrun", "console log is missing SAFETY: arm-m2-fwsec.txt present");
+    }
+    if (std.mem.indexOf(u8, log, "DRY: would write BAR0[0x") == null) {
+        return failReport("tu104-fwsec-dryrun", "console log is missing a DRY: would write BAR0 portal-load line");
+    }
+    if (writes != 0) {
+        return failReport("tu104-fwsec-dryrun", "sim_pci_io recorded a raw BAR/cfg write under dry-run");
+    }
+    if (std.mem.indexOf(u8, log, "PROM parse found no FWSEC") != null) {
+        return failReport("tu104-fwsec-dryrun", "console log contains PROM parse found no FWSEC");
+    }
+    if (std.mem.indexOf(u8, log, "ENodev") != null) {
+        return failReport("tu104-fwsec-dryrun", "console log contains ENodev");
+    }
+    if (std.mem.indexOf(u8, log, "ERange") != null) {
+        return failReport("tu104-fwsec-dryrun", "console log contains ERange");
+    }
+    if (std.mem.indexOf(u8, log, "MOCK: FWSEC WPR2 published") == null) {
+        return failReport("tu104-fwsec-dryrun", "console log is missing MOCK: FWSEC WPR2 published");
+    }
+    if (std.mem.indexOf(u8, log, "fwsec ok (WPR2 verified)") == null) {
+        return failReport("tu104-fwsec-dryrun", "console log is missing fwsec ok (WPR2 verified)");
+    }
+
+    return .{
+        .scenario = "tu104-fwsec-dryrun",
+        .stick_files = sim_files.stickFileCount(),
+        .gpu_id = "10de:1e89",
+        .gpu_family = "tu10x",
+        .log = log,
+        .writes = writes,
+        .chain_reached = false,
+        .chain_attempts = 0,
+        .ok = true,
+        .fail_reason = "",
+    };
+}
+
 // UTF-16 path literal helper - tensor_profile.parse takes a null-terminated
 // UTF-16 path like files.existsOnBoot does. The sim's files.existsOnBoot
 // reads ASCII-converted names, so a static UTF-16 constant is enough.
@@ -382,6 +501,21 @@ fn fillAssetBytes() void {
     }
     const prefix = "sim-fwimage-tu10x-streaming-sha256";
     @memcpy(fwimage_blob[0..prefix.len], prefix);
+}
+
+fn fillDummy(buf: []u8, tag: []const u8) void {
+    @memset(buf, 0);
+    const n = @min(tag.len, buf.len);
+    @memcpy(buf[0..n], tag[0..n]);
+    if (buf[0] == 0) buf[0] = 1;
+}
+
+fn fillFwsecDummyAssets() void {
+    fillDummy(fwsec_img[0..], "sim-fwimage-tu10x-fwsec");
+    fillDummy(fwsec_boot[0..], "sim-gsp-boot-tu10x-fwsec");
+    fillDummy(fwsec_desc[0..], "sim-gsp-boot-desc-tu10x");
+    fillDummy(fwsec_sig[0..], "sim-fwsignature-tu10x");
+    fillDummy(fwsec_bl[0..], "sim-sec2-bl-tu10x-fwsec");
 }
 
 fn put32(buf: []u8, off: usize, v: u32) void {

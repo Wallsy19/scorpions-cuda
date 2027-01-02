@@ -106,6 +106,9 @@ pub const PciIo = extern struct {
         // way, which is what the dry-run+mock testing loop wants.
         if (dry_run.active) {
             dry_run.logBarWrite(bar, offset, value);
+            // Handshake only: dry-run still owns the store; mock still needs
+            // STARTCPU to publish WPR2/HALT.
+            if (mock_gpu.active and bar == 0) mock_gpu.noteDryRunBarWrite(offset, value);
             return true;
         }
         if (mock_gpu.active) {

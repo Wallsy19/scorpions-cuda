@@ -102,6 +102,9 @@ pub const TxGpu = struct {
     pub fn write32(self: TxGpu, off: u32, value: u32) void {
         if (dry_run.active) {
             dry_run.logBarWrite(self.bar, @as(u64, off), value);
+            // Handshake only: dry-run still owns the store; mock still needs
+            // STARTCPU to publish WPR2/HALT.
+            if (mock_gpu.active and self.bar == 0) mock_gpu.noteDryRunBarWrite(@as(u64, off), value);
             return;
         }
         if (mock_gpu.active) {
