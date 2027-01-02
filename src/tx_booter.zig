@@ -1333,7 +1333,20 @@ pub fn stage(gpu: pci.Gpu, armed: bool, family_name: []const u8) Outcome {
     logFmt("booter patched: fuse_ver={d}", .{version});
 
     // ---- Layout + DMA publish sequence -----------------------------------
-    const boot_size_u64: u64 = @as(u64, @intCast(boot_desc_bytes.len));
+    // Upstream tx.rs sizes the layout reservation from the raw gsp_boot
+    // blob, not the descriptor. tx_fwsec.stage also opens \gsp_boot_<F>.bin
+    // for its own layout. Passing the descriptor size here would put M2's
+    // WPR2 and M3's booter reservation at different FB offsets, so the
+    // booter would DMA into a region M2 never published.
+    var wide_gsp_boot: [80]u16 = undefined;
+    const gsp_boot_path = familyAssetPath(&wide_gsp_boot, "gsp_boot_", family_name) orelse {
+        logLine("gsp_boot path too long");
+        return .failed;
+    };
+    const boot_size_u64 = tx_fwsec.bootFileSize(gsp_boot_path) orelse {
+        logLine("gsp_boot asset missing or unreadable");
+        return .failed;
+    };
     const image_size_u64: u64 = @as(u64, @intCast(fwimage.len));
     const layout = tx_fwsec.layout_from_registers(tg, family_name, image_size_u64, boot_size_u64) catch |e| {
         logFmt("layout_from_registers failed ({s})", .{@errorName(e)});

@@ -197,7 +197,7 @@ fn readBootAsset(path: [*:0]const u16, buf: []u8) AssetRead {
     }
 }
 
-fn bootFileSize(path: [*:0]const u16) ?u64 {
+pub fn bootFileSize(path: [*:0]const u16) ?u64 {
     const root = files.bootRoot() orelse return null;
     defer root.close() catch {};
     const f = root.open(path, .read, .{}) catch return null;
