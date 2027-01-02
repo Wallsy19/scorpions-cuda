@@ -68,7 +68,13 @@ fn restoreSavedAttrs(gpu: pci.Gpu, initial_attrs: ?u64) void {
 fn closeExclusivePci(gpu: pci.Gpu) void {
     if (mock_gpu.active) return;
     const bs = uefi.system_table.boot_services orelse return;
-    bs.closeProtocol(gpu.handle, PciIo, uefi.handle, null) catch {};
+    // One CloseProtocol drops one open. Discovery, pre-claim, exclusive, and
+    // SBR vendor probes each open PciIo; cap the drain so a stub that always
+    // returns success cannot spin.
+    var i: usize = 0;
+    while (i < 8) : (i += 1) {
+        bs.closeProtocol(gpu.handle, PciIo, uefi.handle, null) catch break;
+    }
 }
 
 fn reconnectGopAndPci(gpu: pci.Gpu) void {

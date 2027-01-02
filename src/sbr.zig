@@ -270,7 +270,7 @@ pub fn attemptRecovery(gpu: *const pci.Gpu, any_failed: bool) void {
     };
 
     const bridge_io = (bs.openProtocol(PciIo, bridge_handle, .{
-        .by_driver = .{ .agent = uefi.handle, .controller = bridge_handle },
+        .get_protocol = .{ .agent = uefi.handle },
     }) catch {
         logLine("failed to open PciIo on parent bridge");
         return;
@@ -287,6 +287,27 @@ pub fn attemptRecovery(gpu: *const pci.Gpu, any_failed: bool) void {
         logLine("parent bridge location unavailable");
     }
     logBusPeers(bridge_handle, gpu.bus);
+
+    // 0x3E is Bridge Control only on Type-1; confirm before the write.
+    var hdr: u16 = 0;
+    if (bridge_io.pci.read(bridge_io, .u16, 0x0E, 1, &hdr) != .success) {
+        logLine("parent bridge header type unreadable - refusing SBR");
+        return;
+    }
+    if ((hdr & 0x7f) != 0x01) {
+        logFmt("parent handle header type 0x{x:0>2} is not Type-1 - refusing SBR", .{hdr & 0x7f});
+        return;
+    }
+    var buses: u16 = 0;
+    if (bridge_io.pci.read(bridge_io, .u16, 0x18, 1, &buses) != .success) {
+        logLine("parent bridge bus numbers unreadable - refusing SBR");
+        return;
+    }
+    const secondary: usize = (buses >> 8) & 0xff;
+    if (secondary != gpu.bus) {
+        logFmt("parent secondary bus 0x{x:0>2} != GPU bus 0x{x:0>2} - refusing SBR", .{ secondary, gpu.bus });
+        return;
+    }
 
     // Bridge Control Register at config offset 0x3E (u16).
     var brctl: u16 = 0;

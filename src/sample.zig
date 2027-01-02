@@ -8,7 +8,8 @@
 // offset, is taken from upstream LOG LINES in TX-LOG-TRACE.txt, not from
 // upstream source. The logs tag each read as [ok], [PRIV_VIOLATION] (value
 // 0xbadf5040 - the card returns this on a locked read) or [NO_DECODE]
-// (0xffffffff on a dead space).
+// (0xffffffff on a dead space). Other top-halfword 0xbadf values use the
+// upstream buckets [UNDECODED] / [FLOORSWEPT] / [BADF_VARIANT].
 
 const std = @import("std");
 const pci = @import("pci.zig");
@@ -24,10 +25,16 @@ fn read(gpu: pci.Gpu, label: []const u8, offset: u32) void {
         } else |_| {}
         return;
     };
-    const tag = if (v == reg.PRIV_VIOLATION)
-        "[PRIV_VIOLATION]"
-    else if (v == 0xffffffff)
+    const tag = if (v == 0xffffffff)
         "[NO_DECODE]"
+    else if (v == reg.PRIV_VIOLATION)
+        "[PRIV_VIOLATION]"
+    else if (v == 0xbadf1100)
+        "[UNDECODED]"
+    else if (v & 0xffffff00 == 0xbadf2000)
+        "[FLOORSWEPT]"
+    else if ((v >> 16) == 0xbadf)
+        "[BADF_VARIANT]"
     else
         "[ok]";
     var line: [112]u8 = undefined;
